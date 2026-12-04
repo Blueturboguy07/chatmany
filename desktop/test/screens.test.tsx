@@ -38,7 +38,7 @@ describe("the gate's screens", () => {
     expect(html).not.toContain("data-own-app");
   });
 
-  it("after Instagram refused: the reason, the prompt for Claude, and a hidden token field", () => {
+  it("after Instagram refused: the reason, the prompt for an AI agent, and a hidden token field", () => {
     const html = renderToStaticMarkup(<OwnAppCard onConnected={() => undefined} />);
     expect(html).toContain(OWN_APP_TITLE);
     expect(html).toContain("publik still hosts chatmany for you in the cloud.");
@@ -48,10 +48,11 @@ describe("the gate's screens", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-own-app-connect/);
   });
 
-  it("the prompt tells Claude what to make, and to keep the token and the passwords out of the chat", () => {
+  it("the prompt tells the agent what to make, and to keep the token and the passwords out of the chat", () => {
     for (const part of ["instagram_business_basic", "instagram_business_manage_messages", "instagram_business_manage_comments", "Generate token", "Instagram Tester", "Development mode"]) {
       expect(OWN_APP_PROMPT).toContain(part);
     }
+    expect(OWN_APP_PROMPT).not.toMatch(/Claude|ChatGPT|Gemini/);
     expect(OWN_APP_PROMPT).toContain("do not type my passwords");
     expect(OWN_APP_PROMPT).toContain("Do not read the token");
     expect(TOKEN_SHAPE.test("IGAAown-app-token-0123456789")).toBe(true);

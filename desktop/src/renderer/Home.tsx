@@ -271,7 +271,7 @@ export function ConnectCard({ busy, onConnect }: { busy: boolean; onConnect: () 
 
 /**
  * Shown after Instagram refused the connect because Meta has not approved
- * publik's app: the creator makes their own Meta app (a prompt for Claude does
+ * publik's app: the creator makes their own Meta app (a prompt for an AI agent does
  * the clicking with them), then pastes the token it gives. publik checks the
  * token with Instagram and hosts chatmany as usual.
  */
@@ -282,7 +282,7 @@ export function OwnAppCard({ onConnected }: { onConnected: () => void }) {
 
   async function copy() {
     const ok = await bridge().copyOwnAppPrompt();
-    if (ok) toast.success("Copied. Paste it into Claude.");
+    if (ok) toast.success("Copied. Paste it into your AI agent.");
     else toast.error("chatmany could not copy it. Select the text and copy it.");
   }
 
@@ -316,13 +316,13 @@ export function OwnAppCard({ onConnected }: { onConnected: () => void }) {
       </CardHeader>
       <CardContent className="grid gap-5">
         <div className="grid gap-2">
-          <p className="font-medium">1. Give this prompt to Claude</p>
+          <p className="font-medium">1. Give this prompt to your AI agent</p>
           <p className="text-muted-foreground">{OWN_APP_STEP_1}</p>
           <textarea
             readOnly
             rows={5}
             value={OWN_APP_PROMPT}
-            aria-label="Prompt for Claude"
+            aria-label="Prompt for your AI agent"
             className="w-full resize-y rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs text-muted-foreground"
             onFocus={(event) => event.currentTarget.select()}
             data-own-app-prompt

@@ -20,11 +20,11 @@ export const TOKEN_REFUSED_TEXT = "Instagram did not accept that token. Generate
 export const TOKEN_PERMISSION_TEXT =
   "That token cannot read comments or send messages. In your Meta app, add the comments and messages permissions, then generate a new token.";
 
-export const OWN_APP_STEP_1 = "Use Claude in Chrome, or any Claude that can use your browser. It makes the Meta app with you. You sign in yourself.";
+export const OWN_APP_STEP_1 = "Use any AI agent that can use your browser, for example Claude in Chrome or ChatGPT agent. It makes the Meta app with you. You sign in yourself.";
 
 export const OWN_APP_STEP_2 = "Paste the token from your Meta app. publik checks it with Instagram and keeps it encrypted. This app does not keep it.";
 
-/** What the creator gives to Claude (Claude in Chrome, or any Claude that can use their browser). */
+/** What the creator gives to an AI agent that can use their browser. It names no agent. */
 export const OWN_APP_PROMPT = `Help me make my own Meta app so that chatmany can answer comments on my Instagram account. Use my browser. I sign in myself: do not type my passwords and do not ask me for them.
 
 The goal: one long-lived Instagram access token for my own Instagram account, made in my own Meta app. I paste that token into the chatmany app. The Meta app stays in Development mode. It needs no App Review, because it is only for my own account.
