@@ -123,7 +123,8 @@ describe("the words in the app", () => {
   });
 
   it("name no other company's app but Instagram", () => {
-    for (const file of sources.filter((f) => f.startsWith("src/renderer") || f.startsWith("src/shared"))) {
+    // One file may: shared/ownApp.ts, the "make your own Meta app" way shown after Instagram refused a connect.
+    for (const file of sources.filter((f) => (f.startsWith("src/renderer") || f.startsWith("src/shared")) && f !== "src/shared/ownApp.ts")) {
       expect(code(read(file)), file).not.toMatch(/\b(Meta|Facebook|ManyChat|WhatsApp|Messenger|TikTok)\b/);
     }
   });

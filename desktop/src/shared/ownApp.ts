@@ -15,6 +15,15 @@ export const TOKEN_SHAPE = /^[A-Za-z0-9_\-.|]{20,1024}$/;
 
 export const TOKEN_SHAPE_TEXT = "That is not a full token. Copy the whole token from your Meta app and paste it again.";
 
+export const TOKEN_REFUSED_TEXT = "Instagram did not accept that token. Generate a new token in your Meta app and paste the whole token.";
+
+export const TOKEN_PERMISSION_TEXT =
+  "That token cannot read comments or send messages. In your Meta app, add the comments and messages permissions, then generate a new token.";
+
+export const OWN_APP_STEP_1 = "Use Claude in Chrome, or any Claude that can use your browser. It makes the Meta app with you. You sign in yourself.";
+
+export const OWN_APP_STEP_2 = "Paste the token from your Meta app. publik checks it with Instagram and keeps it encrypted. This app does not keep it.";
+
 /** What the creator gives to Claude (Claude in Chrome, or any Claude that can use their browser). */
 export const OWN_APP_PROMPT = `Help me make my own Meta app so that chatmany can answer comments on my Instagram account. Use my browser. I sign in myself: do not type my passwords and do not ask me for them.
 

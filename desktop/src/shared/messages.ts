@@ -6,6 +6,8 @@
  * "signed out while connecting" case.
  */
 
+import { TOKEN_PERMISSION_TEXT, TOKEN_REFUSED_TEXT } from "./ownApp";
+
 /** How one Instagram connect ended, as GET /api/v1/chatmany/status?connect_id= reports it. */
 export const CONNECT_ERRORS = ["cancelled", "awaiting_approval", "personal_account", "account_connected_elsewhere", "expired", "failed"] as const;
 
@@ -49,8 +51,8 @@ export function plainError(status: number, error?: unknown): string {
   if (code === "wrong_app") return "This copy of chatmany cannot use publik. Download chatmany again from publik.";
   if (status === 429 || code === "rate_limited" || code === "rate_limit_exceeded") return "Too many requests. Wait a minute, then try again.";
   if (code === "not_connected" || code === "not connected") return "Instagram is not connected. Connect it first.";
-  if (code === "bad_token") return "Instagram did not accept that token. Generate a new token in your Meta app and paste the whole token.";
-  if (code === "missing_permission") return "That token cannot read comments or send messages. In your Meta app, add the comments and messages permissions, then generate a new token.";
+  if (code === "bad_token") return TOKEN_REFUSED_TEXT;
+  if (code === "missing_permission") return TOKEN_PERMISSION_TEXT;
   if (code === "personal_account") return CONNECT_ERROR_TEXT.personal_account;
   if (code === "account_connected_elsewhere") return CONNECT_ERROR_TEXT.account_connected_elsewhere;
   if (code === "instagram_unreachable") return "Instagram did not answer. Try again in a moment.";

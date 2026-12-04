@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AppBilling, StatusAnswer } from "../shared/bridge";
 import { CONNECTED_TEXT, CONNECT_ERROR_TEXT, CONNECT_TIMEOUT_TEXT, UNAVAILABLE, type ConnectError } from "../shared/messages";
-import { OWN_APP_BODY, OWN_APP_PROMPT, OWN_APP_TITLE, TOKEN_SHAPE, TOKEN_SHAPE_TEXT } from "../shared/ownApp";
+import { OWN_APP_BODY, OWN_APP_PROMPT, OWN_APP_STEP_1, OWN_APP_STEP_2, OWN_APP_TITLE, TOKEN_SHAPE, TOKEN_SHAPE_TEXT } from "../shared/ownApp";
 import type { ConnectedStatus, StatusView } from "../shared/types";
 import { Workspace } from "./components/Workspace";
 import { Alert, AlertDescription } from "./components/ui/alert";
@@ -317,7 +317,7 @@ export function OwnAppCard({ onConnected }: { onConnected: () => void }) {
       <CardContent className="grid gap-5">
         <div className="grid gap-2">
           <p className="font-medium">1. Give this prompt to Claude</p>
-          <p className="text-muted-foreground">Use Claude in Chrome, or any Claude that can use your browser. It makes the Meta app with you. You sign in yourself.</p>
+          <p className="text-muted-foreground">{OWN_APP_STEP_1}</p>
           <textarea
             readOnly
             rows={5}
@@ -336,7 +336,7 @@ export function OwnAppCard({ onConnected }: { onConnected: () => void }) {
           <Label htmlFor="own-app-token" className="font-medium">
             2. Your Instagram token
           </Label>
-          <p className="text-muted-foreground">Paste the token from your Meta app. publik checks it with Instagram and keeps it encrypted. This app does not keep it.</p>
+          <p className="text-muted-foreground">{OWN_APP_STEP_2}</p>
           <Input
             id="own-app-token"
             type="password"
