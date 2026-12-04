@@ -31,7 +31,7 @@ const bridge: ChatmanyBridge = {
   },
   openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
   copyOwnAppPrompt: () => ipcRenderer.invoke("app:copy-own-app-prompt"),
-  info: { version: "0.1.4", platform: process.platform },
+  info: { version: "0.1.5", platform: process.platform },
 };
 
 contextBridge.exposeInMainWorld("chatmany", bridge);
