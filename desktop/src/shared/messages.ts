@@ -49,6 +49,11 @@ export function plainError(status: number, error?: unknown): string {
   if (code === "wrong_app") return "This copy of chatmany cannot use publik. Download chatmany again from publik.";
   if (status === 429 || code === "rate_limited" || code === "rate_limit_exceeded") return "Too many requests. Wait a minute, then try again.";
   if (code === "not_connected" || code === "not connected") return "Instagram is not connected. Connect it first.";
+  if (code === "bad_token") return "Instagram did not accept that token. Generate a new token in your Meta app and paste the whole token.";
+  if (code === "missing_permission") return "That token cannot read comments or send messages. In your Meta app, add the comments and messages permissions, then generate a new token.";
+  if (code === "personal_account") return CONNECT_ERROR_TEXT.personal_account;
+  if (code === "account_connected_elsewhere") return CONNECT_ERROR_TEXT.account_connected_elsewhere;
+  if (code === "instagram_unreachable") return "Instagram did not answer. Try again in a moment.";
   if (code === "body_too_large") return "That automation is too long to save. Shorten the messages.";
   if (status === 400 && code) return campaignErrorWords(code);
   if (status === 404 || status === 405) return "publik cannot do that here.";

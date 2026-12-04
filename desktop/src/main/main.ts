@@ -1,9 +1,10 @@
-import { BrowserWindow, Menu, app, dialog, ipcMain, nativeTheme, net, protocol, safeStorage, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, Menu, app, clipboard, dialog, ipcMain, nativeTheme, net, protocol, safeStorage, session, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, homedir, hostname, platform, tmpdir } from "node:os";
 import { extname, join, normalize, sep } from "node:path";
 import { startUpdates, type PublikUpdates } from "../../publik-updater.cjs";
 import { CHANNELS, allowedApiPath, type GateView } from "../shared/bridge";
+import { OWN_APP_PROMPT } from "../shared/ownApp";
 import { ChatmanyClient, NOT_SIGNED_IN } from "./chatmany";
 import { keychainStore } from "./keystore";
 import { PUBLIK_ORIGIN, PublikGate, publikDir, telemetryInstallId, usageOff, type PublikOs } from "./publik";
@@ -180,6 +181,17 @@ function registerIpc(): void {
     () => {
       if (!signedIn() || !lastConnectUrl) return false;
       openInBrowser(lastConnectUrl);
+      return true;
+    },
+    false,
+  );
+
+  handle(CHANNELS.connectToken, (token: unknown) => (signedIn() ? client.connectToken(token) : NOT_SIGNED_IN), NOT_SIGNED_IN);
+
+  handle(
+    CHANNELS.copyOwnAppPrompt,
+    () => {
+      clipboard.writeText(OWN_APP_PROMPT);
       return true;
     },
     false,

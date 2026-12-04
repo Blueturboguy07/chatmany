@@ -167,7 +167,7 @@ export async function runSmoke(ctx: { win: BrowserWindow; gate: PublikGate; conf
     const refused = (value: unknown) => Boolean(value && typeof value === "object" && (value as { ok?: unknown }).ok === false);
     const notSignedIn = (value: unknown) => refused(value) && (value as { error?: unknown }).error === "not_signed_in";
     check("the window has no Node (require, process, module)", probe.require === "undefined" && probe.process === "undefined" && probe.module === "undefined", { require: probe.require, process: probe.process, module: probe.module });
-    check("the bridge offers only the listed calls", JSON.stringify(probe.bridgeKeys) === JSON.stringify(["gate", "info", "openExternal", "workspace"]), probe.bridgeKeys);
+    check("the bridge offers only the listed calls", JSON.stringify(probe.bridgeKeys) === JSON.stringify(["copyOwnAppPrompt", "gate", "info", "openExternal", "workspace"]), probe.bridgeKeys);
     check("status is refused before sign-in", notSignedIn(probe.status), probe.status);
     check("status with a connect id is refused before sign-in", notSignedIn(probe.statusWithConnect), probe.statusWithConnect);
     check("a workspace read is refused before sign-in", notSignedIn(probe.api), probe.api);

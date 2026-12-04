@@ -1,5 +1,6 @@
 import type { ApiResult, AppBilling, ConnectProgress, ConnectStarted, StatusAnswer } from "../shared/bridge";
 import { CONNECT_ERROR_TEXT, OFFLINE_TEXT, isConnectError, plainError } from "../shared/messages";
+import { TOKEN_SHAPE, TOKEN_SHAPE_TEXT } from "../shared/ownApp";
 
 /**
  * chatmany's calls to publik, made by the main process with the install key.
@@ -7,6 +8,7 @@ import { CONNECT_ERROR_TEXT, OFFLINE_TEXT, isConnectError, plainError } from "..
  *
  *   GET  /api/v1/chatmany/status[?connect_id=]   the connected account (and how one connect is going)
  *   POST /api/v1/chatmany/connect-url            a one-time Instagram consent link
+ *   POST /api/v1/chatmany/connect-token          connect with a token from the creator's own Meta app
  *   POST /api/v1/chatmany/disconnect             disconnect and delete everything
  *   *    /api/v1/chatmany/api/<path>             the workspace (same allow-list as the web page)
  *
@@ -111,6 +113,18 @@ export class ChatmanyClient {
       return { ok: false, status: 502, error: "bad_connect_url", message: plainError(502) };
     }
     return { ok: true, data: { url, connect_id, expires_at: typeof expires_at === "number" ? expires_at : 0 } };
+  }
+
+  /**
+   * Connect with a token from the creator's own Meta app (publik checks it with Instagram and
+   * keeps it encrypted). A text that cannot be a token is refused here and never leaves the computer.
+   */
+  async connectToken(raw: unknown): Promise<ApiResult<{ ok: boolean }>> {
+    const token = typeof raw === "string" ? raw.trim() : "";
+    if (!TOKEN_SHAPE.test(token)) return { ok: false, status: 400, error: "bad_token", message: TOKEN_SHAPE_TEXT };
+    const res = await this.call<{ ok?: unknown }>("POST", "connect-token", { body: { token } });
+    if (!res.ok) return res;
+    return { ok: true, data: { ok: res.data?.ok === true } };
   }
 
   disconnect(): Promise<ApiResult<{ ok: boolean; deleted: boolean }>> {

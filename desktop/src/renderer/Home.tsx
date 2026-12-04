@@ -1,13 +1,16 @@
-import { Check, CircleAlert, ExternalLink as ExternalIcon, Loader2, RotateCcw, RotateCw } from "lucide-react";
+import { Check, CircleAlert, Copy, ExternalLink as ExternalIcon, Loader2, RotateCcw, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AppBilling, StatusAnswer } from "../shared/bridge";
-import { CONNECTED_TEXT, CONNECT_ERROR_TEXT, CONNECT_TIMEOUT_TEXT, UNAVAILABLE } from "../shared/messages";
+import { CONNECTED_TEXT, CONNECT_ERROR_TEXT, CONNECT_TIMEOUT_TEXT, UNAVAILABLE, type ConnectError } from "../shared/messages";
+import { OWN_APP_BODY, OWN_APP_PROMPT, OWN_APP_TITLE, TOKEN_SHAPE, TOKEN_SHAPE_TEXT } from "../shared/ownApp";
 import type { ConnectedStatus, StatusView } from "../shared/types";
 import { Workspace } from "./components/Workspace";
 import { Alert, AlertDescription } from "./components/ui/alert";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "./components/ui/card";
+import { Input } from "./components/ui/input";
+import { Label } from "./components/ui/label";
 import { Skeleton } from "./components/ui/skeleton";
 import { BusyLabel, ExternalLink, Status, bridge } from "./ui";
 
@@ -19,6 +22,28 @@ type ConnectPhase = { phase: "idle" } | { phase: "starting" } | { phase: "waitin
 export const POLL_MS = 3_000;
 export const CONNECT_LIMIT_MS = 10 * 60_000;
 
+type ConnectOutcome = { ok: true } | { ok: false; text: string; error?: ConnectError };
+
+/** Remembers on this computer that Instagram refused publik's app, so the own-app way stays in view. */
+const REFUSED_KEY = "chatmany.instagram-refused";
+
+function readRefused(): boolean {
+  try {
+    return window.localStorage.getItem(REFUSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeRefused(value: boolean): void {
+  try {
+    if (value) window.localStorage.setItem(REFUSED_KEY, "1");
+    else window.localStorage.removeItem(REFUSED_KEY);
+  } catch {
+    // no storage: the card shows again after the next refusal
+  }
+}
+
 /**
  * After sign-in, one of these screens (`data-screen`): loading, error (with
  * Try again), unavailable, connect (one button), connecting (waiting for the
@@ -29,6 +54,7 @@ export function Home() {
   const [state, setState] = useState<PageState>({ kind: "loading" });
   const [connect, setConnect] = useState<ConnectPhase>({ phase: "idle" });
   const [problem, setProblem] = useState("");
+  const [refused, setRefused] = useState(readRefused);
 
   const load = useCallback(async () => {
     setState({ kind: "loading" });
@@ -55,11 +81,19 @@ export function Home() {
   }
 
   const finish = useCallback(
-    async (outcome: { ok: true } | { ok: false; text: string }) => {
+    async (outcome: ConnectOutcome) => {
       setConnect({ phase: "idle" });
       if (outcome.ok) {
+        writeRefused(false);
+        setRefused(false);
+        setProblem("");
         toast.success(CONNECTED_TEXT);
         await load();
+      } else if (outcome.error === "awaiting_approval") {
+        // The own-app card under the connect card says this, with the way around it.
+        writeRefused(true);
+        setRefused(true);
+        setProblem("");
       } else {
         setProblem(outcome.text);
       }
@@ -118,7 +152,10 @@ export function Home() {
       screen = "connect";
       body = (
         <Narrow>
-          <ConnectCard busy={connect.phase === "starting"} onConnect={() => void startConnect()} />
+          <div className="grid gap-4">
+            <ConnectCard busy={connect.phase === "starting"} onConnect={() => void startConnect()} />
+            {refused ? <OwnAppCard onConnected={() => void finish({ ok: true })} /> : null}
+          </div>
         </Narrow>
       );
     }
@@ -233,6 +270,98 @@ export function ConnectCard({ busy, onConnect }: { busy: boolean; onConnect: () 
 }
 
 /**
+ * Shown after Instagram refused the connect because Meta has not approved
+ * publik's app: the creator makes their own Meta app (a prompt for Claude does
+ * the clicking with them), then pastes the token it gives. publik checks the
+ * token with Instagram and hosts chatmany as usual.
+ */
+export function OwnAppCard({ onConnected }: { onConnected: () => void }) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+
+  async function copy() {
+    const ok = await bridge().copyOwnAppPrompt();
+    if (ok) toast.success("Copied. Paste it into Claude.");
+    else toast.error("chatmany could not copy it. Select the text and copy it.");
+  }
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const value = token.trim();
+    if (!TOKEN_SHAPE.test(value)) {
+      setNote(TOKEN_SHAPE_TEXT);
+      return;
+    }
+    setNote("");
+    setBusy(true);
+    const res = await bridge().workspace.connectToken(value);
+    setBusy(false);
+    if (res.ok) {
+      setToken("");
+      onConnected();
+    } else {
+      setNote(res.message);
+    }
+  }
+
+  return (
+    <Card aria-labelledby="own-app-title" role="region" data-own-app>
+      <CardHeader>
+        <h2 id="own-app-title" className="flex items-center gap-2 text-base font-semibold">
+          <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
+          {OWN_APP_TITLE}
+        </h2>
+        <CardDescription>{OWN_APP_BODY}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-5">
+        <div className="grid gap-2">
+          <p className="font-medium">1. Give this prompt to Claude</p>
+          <p className="text-muted-foreground">Use Claude in Chrome, or any Claude that can use your browser. It makes the Meta app with you. You sign in yourself.</p>
+          <textarea
+            readOnly
+            rows={5}
+            value={OWN_APP_PROMPT}
+            aria-label="Prompt for Claude"
+            className="w-full resize-y rounded-md border border-input bg-muted px-3 py-2 font-mono text-xs text-muted-foreground"
+            onFocus={(event) => event.currentTarget.select()}
+            data-own-app-prompt
+          />
+          <Button variant="outline" className="w-full sm:w-fit" onClick={() => void copy()} data-own-app-copy>
+            <Copy aria-hidden />
+            Copy the prompt
+          </Button>
+        </div>
+        <form className="grid gap-2" onSubmit={(event) => void submit(event)}>
+          <Label htmlFor="own-app-token" className="font-medium">
+            2. Your Instagram token
+          </Label>
+          <p className="text-muted-foreground">Paste the token from your Meta app. publik checks it with Instagram and keeps it encrypted. This app does not keep it.</p>
+          <Input
+            id="own-app-token"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Paste the token"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            disabled={busy}
+            aria-describedby="own-app-note"
+            data-own-app-token
+          />
+          <Status id="own-app-note" className="text-destructive" assertive>
+            {note}
+          </Status>
+          <Button type="submit" className="w-full sm:w-fit" disabled={busy || token.trim() === ""} aria-busy={busy} data-own-app-connect>
+            <BusyLabel busy={busy}>Connect with this token</BusyLabel>
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
  * Waiting for Instagram: the consent page is open in the system browser.
  * Asks publik every 3 seconds, for at most 10 minutes, how this connect
  * went: connected, or refused with a reason the person can act on.
@@ -252,7 +381,7 @@ export function Connecting({
   until: number;
   onCancel: () => void;
   onRestart: () => void;
-  onDone: (outcome: { ok: true } | { ok: false; text: string }) => void;
+  onDone: (outcome: ConnectOutcome) => void;
 }) {
   const [note, setNote] = useState("");
   const done = useRef(false);
@@ -260,7 +389,7 @@ export function Connecting({
   useEffect(() => {
     done.current = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const end = (outcome: { ok: true } | { ok: false; text: string }) => {
+    const end = (outcome: ConnectOutcome) => {
       if (done.current) return;
       done.current = true;
       onDone(outcome);
@@ -274,7 +403,7 @@ export function Connecting({
         setNote("");
         const progress = res.data.connect;
         if (progress?.state === "connected") return end({ ok: true });
-        if (progress?.state === "failed") return end({ ok: false, text: progress.message });
+        if (progress?.state === "failed") return end({ ok: false, text: progress.message, error: progress.error });
         if (progress?.state === "unknown") return end({ ok: false, text: CONNECT_ERROR_TEXT.expired });
         if (!progress && res.data.connected && !res.data.token_expired) return end({ ok: true });
       } else if (res.status === 401) {

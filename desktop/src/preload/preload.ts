@@ -24,11 +24,13 @@ const bridge: ChatmanyBridge = {
     status: (connectId) => ipcRenderer.invoke("workspace:status", connectId),
     connect: () => ipcRenderer.invoke("workspace:connect"),
     reopenConnect: () => ipcRenderer.invoke("workspace:reopen-connect"),
+    connectToken: (token) => ipcRenderer.invoke("workspace:connect-token", token),
     disconnect: () => ipcRenderer.invoke("workspace:disconnect"),
     api: (path, init) => ipcRenderer.invoke("workspace:api", path, init ?? {}),
     exportCsv: (campaignId) => ipcRenderer.invoke("workspace:export-csv", campaignId),
   },
   openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
+  copyOwnAppPrompt: () => ipcRenderer.invoke("app:copy-own-app-prompt"),
   info: { version: "0.1.4", platform: process.platform },
 };
 

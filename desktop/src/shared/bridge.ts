@@ -75,6 +75,8 @@ export interface ChatmanyBridge {
     connect(): Promise<ApiResult<ConnectStarted>>;
     /** Opens the last Instagram link again (same link, still single use). */
     reopenConnect(): Promise<boolean>;
+    /** Connects with a token the creator made in their own Meta app. The token goes to publik once and is not kept here. */
+    connectToken(token: string): Promise<ApiResult<{ ok: boolean }>>;
     disconnect(): Promise<ApiResult<{ ok: boolean; deleted: boolean }>>;
     api<T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown }): Promise<ApiResult<T>>;
     /** Downloads the people list as CSV and asks where to save it. */
@@ -82,6 +84,8 @@ export interface ChatmanyBridge {
   };
   /** Opens a publik or Instagram page in the system browser. Other addresses are refused. */
   openExternal(url: string): Promise<boolean>;
+  /** Puts the "make your own Meta app" prompt on the clipboard. No other text can be copied this way. */
+  copyOwnAppPrompt(): Promise<boolean>;
   info: { version: string; platform: string };
 }
 
@@ -94,10 +98,12 @@ export const CHANNELS = {
   status: "workspace:status",
   connect: "workspace:connect",
   reopenConnect: "workspace:reopen-connect",
+  connectToken: "workspace:connect-token",
   disconnect: "workspace:disconnect",
   api: "workspace:api",
   exportCsv: "workspace:export-csv",
   openExternal: "app:open-external",
+  copyOwnAppPrompt: "app:copy-own-app-prompt",
 } as const;
 
 /**

@@ -54,6 +54,38 @@ describe("the chatmany client", () => {
     expect(readProgress(null)).toEqual({ state: "unknown" });
   });
 
+  it("sends a token from the creator's own Meta app once, in the body, and puts publik's refusals into words", async () => {
+    const TOKEN = "IGAAown-app-token-0123456789abcdef";
+    const ok = client(() => json(200, { ok: true }));
+    expect(await ok.c.connectToken(`  ${TOKEN}\n`)).toEqual({ ok: true, data: { ok: true } });
+    const call = ok.calls[0]!;
+    expect(call.url.toString()).toBe(`${ORIGIN}/api/v1/chatmany/connect-token`);
+    expect(call.init.method).toBe("POST");
+    expect(JSON.parse(String(call.init.body))).toEqual({ token: TOKEN });
+
+    // A text that cannot be a token never leaves the computer.
+    const shape = client(() => json(200, { ok: true }));
+    for (const bad of ["", "short", "two words that are long enough to pass", 42, null]) {
+      expect(await shape.c.connectToken(bad)).toMatchObject({ ok: false, error: "bad_token" });
+    }
+    expect(shape.calls).toEqual([]);
+
+    const words: Record<string, RegExp> = {
+      bad_token: /did not accept that token/,
+      missing_permission: /cannot read comments or send messages/,
+      personal_account: /personal Instagram account/,
+      account_connected_elsewhere: /already connected to a different publik account/,
+      instagram_unreachable: /Instagram did not answer/,
+    };
+    for (const [code, text] of Object.entries(words)) {
+      const refused = client(() => json(code === "account_connected_elsewhere" ? 409 : code === "instagram_unreachable" ? 502 : 400, { error: code, message: "x" }));
+      const res = await refused.c.connectToken(TOKEN);
+      expect(res).toMatchObject({ ok: false, error: code });
+      expect((res as { message: string }).message).toMatch(text);
+      expect(JSON.stringify(res)).not.toContain(TOKEN);
+    }
+  });
+
   it("accepts only Instagram's own consent page as the connect link", async () => {
     expect(isConsentUrl("https://www.instagram.com/oauth/authorize?client_id=1")).toBe(true);
     expect(isConsentUrl("http://www.instagram.com/oauth/authorize")).toBe(false);
