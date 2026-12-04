@@ -370,3 +370,129 @@ describe("poll cadence", () => {
     expect(pollIntervalSeconds({ HOSTED_POLL_INTERVAL_SECONDS: "1" })).toBe(10);
   });
 });
+
+describe("POST /hosted/tenants/{id}/token (the creator's own Meta app)", () => {
+  const PASTED = "IGAAown-app-token-0123456789abcdefghij";
+
+  /** Instagram for a pasted token: /me, then one read of the inbox. */
+  function fakeOwnApp(opts: { me?: { status: number; body: unknown }; inbox?: { status: number; body: unknown }; accountType?: string; userId?: string } = {}): string[] {
+    const hits: string[] = [];
+    const reply = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      hits.push(`${u.origin}${u.pathname}`);
+      if (u.pathname.endsWith("/me")) {
+        if (opts.me) return reply(opts.me.body, opts.me.status);
+        return reply({ user_id: opts.userId ?? "222", username: "ownapp", account_type: opts.accountType ?? "MEDIA_CREATOR" });
+      }
+      if (u.pathname.endsWith("/conversations")) {
+        if (opts.inbox) return reply(opts.inbox.body, opts.inbox.status);
+        return reply({ data: [] });
+      }
+      return reply({ error: { message: "unexpected call" } }, 500);
+    });
+    return hits;
+  }
+
+  it("needs the admin token", async () => {
+    const { env, ctx } = makeHostedEnv();
+    const { tenant } = await createTenant(env, {});
+    expect((await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: PASTED }, null)).status).toBe(401);
+  });
+
+  it("works with no shared app: checks the token, stores it encrypted, marks the tenant active and arms", async () => {
+    const { env, ctx, dispatches } = makeHostedEnv();
+    const { tenant } = await createTenant(env, { publik_user_id: "u1", meta_app_kind: "publik", meta_app_id: "app-1" });
+    const hits = fakeOwnApp();
+
+    const res = await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: `  ${PASTED}\n` });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(PASTED);
+    expect(JSON.parse(text)).toMatchObject({ ok: true, tenant: { username: "ownapp", status: "active" } });
+
+    const row = (await getTenant(env.DB, tenant.tenant_id))!;
+    expect(row.status).toBe("active");
+    expect(row.ig_user_id).toBe("222");
+    expect(row.meta_app_id).toBeNull();
+    expect(row.meta_token_encrypted).toBeTruthy();
+    expect(row.meta_token_encrypted).not.toContain(PASTED);
+    expect(row.meta_token_expires_at).toBeGreaterThan(Math.floor(Date.now() / 1000) + 50 * 86400);
+
+    expect(hits.some((h) => h.includes("oauth"))).toBe(false);
+    expect(hits.some((h) => h.includes("subscribed_apps"))).toBe(false);
+    expect(dispatches.map((d) => d.path)).toEqual(["/arm"]);
+  });
+
+  it("refuses text that is not a token without asking Instagram", async () => {
+    const { env, ctx, dispatches } = makeHostedEnv();
+    const { tenant } = await createTenant(env, {});
+    const hits = fakeOwnApp();
+    for (const bad of [undefined, "", "short", "has spaces in the middle of the token text", 42, "x".repeat(1025)]) {
+      const res = await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: bad });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("bad_token");
+    }
+    expect(hits).toEqual([]);
+    expect(dispatches).toEqual([]);
+  });
+
+  it("says bad_token when Instagram refuses the token, and never repeats the token", async () => {
+    const { env, ctx, dispatches } = makeHostedEnv();
+    const { tenant } = await createTenant(env, {});
+    fakeOwnApp({ me: { status: 400, body: { error: { message: `Invalid OAuth access token ${PASTED}`, code: 190 } } } });
+    const res = await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: PASTED });
+    expect(res.status).toBe(400);
+    const text = await res.text();
+    expect(JSON.parse(text).error).toBe("bad_token");
+    expect(text).not.toContain(PASTED);
+    expect((await getTenant(env.DB, tenant.tenant_id))!.meta_token_encrypted).toBeNull();
+    expect(dispatches).toEqual([]);
+  });
+
+  it("says instagram_unreachable when Instagram is down", async () => {
+    const { env, ctx } = makeHostedEnv();
+    const { tenant } = await createTenant(env, {});
+    fakeOwnApp({ me: { status: 503, body: { error: { message: "down" } } } });
+    const res = await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: PASTED });
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toBe("instagram_unreachable");
+  });
+
+  it("refuses a personal account", async () => {
+    const { env, ctx } = makeHostedEnv();
+    const { tenant } = await createTenant(env, {});
+    fakeOwnApp({ accountType: "PERSONAL" });
+    const res = await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: PASTED });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("personal_account");
+    expect((await getTenant(env.DB, tenant.tenant_id))!.status).toBe("connecting");
+  });
+
+  it("refuses an account another tenant holds", async () => {
+    const { env, ctx } = makeHostedEnv();
+    const a = (await createTenant(env, { publik_user_id: "ua" })).tenant;
+    const b = (await createTenant(env, { publik_user_id: "ub" })).tenant;
+    fakeOwnApp();
+    expect((await call(env, ctx, "POST", `/hosted/tenants/${a.tenant_id}/token`, { access_token: PASTED })).status).toBe(200);
+    const res = await call(env, ctx, "POST", `/hosted/tenants/${b.tenant_id}/token`, { access_token: PASTED });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toBe("account_connected_elsewhere");
+    // The same tenant may paste a new token for the same account.
+    expect((await call(env, ctx, "POST", `/hosted/tenants/${a.tenant_id}/token`, { access_token: PASTED })).status).toBe(200);
+  });
+
+  it("refuses a token that cannot read messages, and lets other inbox answers pass", async () => {
+    const { env, ctx } = makeHostedEnv();
+    const { tenant } = await createTenant(env, {});
+    fakeOwnApp({ inbox: { status: 403, body: { error: { message: "(#10) Application does not have permission for this action", code: 10 } } } });
+    const res = await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: PASTED });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("missing_permission");
+    expect((await getTenant(env.DB, tenant.tenant_id))!.meta_token_encrypted).toBeNull();
+
+    fakeOwnApp({ inbox: { status: 500, body: { error: { message: "try later" } } } });
+    expect((await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/token`, { access_token: PASTED })).status).toBe(200);
+  });
+});

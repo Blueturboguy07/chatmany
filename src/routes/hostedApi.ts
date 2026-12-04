@@ -118,6 +118,95 @@ export async function tenantOAuth(
   return { response: json({ ok: true, tenant: publicView(fresh ?? tenant) }), connected: true };
 }
 
+/** What a long-lived Instagram token looks like: letters, digits and a few marks, no spaces. */
+const TOKEN_SHAPE = /^[A-Za-z0-9_\-.|]{20,1024}$/;
+
+/** A token made in the Meta dashboard is long-lived (about 60 days); the daily refresh keeps it alive. */
+const PASTED_TOKEN_LIFETIME_SECONDS = 60 * 86400;
+
+/**
+ * POST /hosted/tenants/{id}/token {access_token} — connect with a token the creator made in
+ * their OWN Meta app (Meta dashboard, "Generate token"). No app id and no app secret: polling
+ * needs neither, and the token refresh call takes only the token. This is the way in while the
+ * shared publik app waits for Meta approval, and it stays valid after.
+ *
+ * The token is checked against Instagram before anything is stored: it must name a
+ * Professional account that no other tenant holds, and it must be able to read messages.
+ * `meta_app_id` is set to null, which is how a row says "not the shared app".
+ */
+export async function tenantToken(
+  env: HostedEnv,
+  tenant: TenantRow,
+  req: Request,
+): Promise<{ response: Response; connected: boolean }> {
+  const no = (response: Response) => ({ response, connected: false });
+  const body = (await safeJson(req)) as { access_token?: unknown };
+  const accessToken = typeof body.access_token === "string" ? body.access_token.trim() : "";
+  if (!TOKEN_SHAPE.test(accessToken)) return no(fail(400, "bad_token", "That is not an Instagram access token."));
+
+  let me;
+  try {
+    me = await new InstagramClient(accessToken, env.GRAPH_VERSION, "me").getMe();
+  } catch (e) {
+    return no(tokenFailure(e));
+  }
+  if (!me.user_id) return no(fail(400, "bad_token", "Instagram did not name an account for that token."));
+  if ((me.account_type ?? "").toUpperCase() === "PERSONAL") {
+    return no(
+      fail(400, "personal_account", "This is a personal Instagram account. Switch it to a Professional account, then connect again."),
+    );
+  }
+
+  const igUserId = String(me.user_id);
+  const holder = await getTenantByIgUser(env.DB, igUserId);
+  if (holder && holder.tenant_id !== tenant.tenant_id) {
+    return no(
+      fail(409, "account_connected_elsewhere", "This Instagram account is already connected to another publik account."),
+    );
+  }
+
+  // A token with only the basic permission passes /me, then every reply fails. One read of the
+  // inbox tells them apart now, while the creator still has the Meta dashboard open.
+  try {
+    await new InstagramClient(accessToken, env.GRAPH_VERSION, igUserId).getConversations(1);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    const status = e instanceof InstagramApiError ? e.status : 0;
+    if (status === 400 || status === 403) {
+      if (/permission|not authorized|does not have/i.test(msg)) {
+        return no(
+          fail(400, "missing_permission", "That token cannot read messages. Add the messages and comments permissions, then make a new token."),
+        );
+      }
+    }
+    // Any other answer (a busy Instagram, an account with no inbox yet) does not stop the connect.
+    console.warn(`[chatmany] ${tenant.tenant_id}: inbox check after a pasted token gave ${status}`);
+  }
+
+  await saveTenantToken(env, tenant.tenant_id, accessToken, now() + PASTED_TOKEN_LIFETIME_SECONDS);
+  await patchTenant(env.DB, tenant.tenant_id, {
+    ig_user_id: igUserId,
+    ig_scoped_user_id: null,
+    username: me.username ?? null,
+    account_type: me.account_type ?? null,
+    meta_app_id: null,
+    status: "active",
+    paused_reason: null,
+  });
+  const fresh = await getTenant(env.DB, tenant.tenant_id);
+  return { response: json({ ok: true, tenant: publicView(fresh ?? tenant) }), connected: true };
+}
+
+/** Instagram's answer to a pasted token, in words publik can show. The token is never echoed. */
+function tokenFailure(e: unknown): Response {
+  const status = e instanceof InstagramApiError ? e.status : 0;
+  if (status >= 400 && status < 500 && status !== 429) {
+    return fail(400, "bad_token", "Instagram did not accept that token.");
+  }
+  console.warn(`[chatmany] pasted token check failed (${status})`);
+  return fail(502, "instagram_unreachable", "Instagram did not answer. Please try again.");
+}
+
 /**
  * Turn an Instagram-side failure into something publik can show. Before the app has Advanced
  * Access, an account with no role on the app gets through the consent screen but every Graph

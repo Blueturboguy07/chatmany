@@ -28,7 +28,7 @@ import {
   tenantAppSecret,
 } from "../tenant/registry";
 import type { TenantRow } from "../tenant/registry";
-import { isTenantApiWrite, tenantApi, tenantAuthorizeUrl, tenantOAuth } from "./hostedApi";
+import { isTenantApiWrite, tenantApi, tenantAuthorizeUrl, tenantOAuth, tenantToken } from "./hostedApi";
 import { json } from "./http";
 import { storageReport } from "../tenant/retention";
 
@@ -285,6 +285,14 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
         // turns deliveries on by hand once the ingress exists.
         await callTenant(env, tenantId, "/arm", {});
       }
+      return response;
+    }
+
+    // The creator's own Meta app: a token they made in the Meta dashboard. Polling serves the
+    // tenant, as on the shared app; no call asks Meta for deliveries.
+    if (action === "token" && method === "POST") {
+      const { response, connected } = await tenantToken(env, tenant, req);
+      if (connected) await callTenant(env, tenantId, "/arm", {});
       return response;
     }
 
