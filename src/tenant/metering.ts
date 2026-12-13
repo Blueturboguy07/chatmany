@@ -33,7 +33,16 @@ export const UNIT_POLL = "chatmany.poll";
  * creator: about 43,000 calls to publik each month for each creator. A report now goes out only
  * when there is a comment, a message or a DM to report.
  */
-export const LOCAL_ONLY_UNITS: ReadonlySet<string> = new Set([UNIT_POLL]);
+export const LOCAL_ONLY_UNITS: ReadonlySet<string> = new Set([UNIT_POLL, "chatmany.tiktok.poll", "chatmany.tiktok.reply"]);
+
+/**
+ * TikTok units (contract 3.3): counted in D1 (usage_monthly) only, never reported to publik, no
+ * price. The TikTok runner writes them straight to D1 (TenantDb.addUsage) and never through a
+ * UsageMeter, so they cannot mix with the Instagram meter's stored counts; they are in
+ * LOCAL_ONLY_UNITS as well, so even a meter that met one would not report it.
+ */
+export const UNIT_TIKTOK_POLL = "chatmany.tiktok.poll";
+export const UNIT_TIKTOK_REPLY = "chatmany.tiktok.reply";
 
 /** Flush when either threshold trips, so a flush is never a single unit. */
 export const FLUSH_UNITS = 100;

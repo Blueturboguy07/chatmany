@@ -177,8 +177,8 @@ export function toolData(result: unknown): Record<string, unknown> {
   let payload: unknown = isObject(result.structuredContent) ? result.structuredContent : undefined;
   if (payload === undefined && text !== null) payload = parseJson(text);
   if (payload === undefined) {
-    // Plain text with no error flag. Only a reply can be read from that (as "posted, no id").
-    return text !== null ? { _text: text } : {};
+    // Not the JSON envelope: no `code: 0` to read, so the outcome is unclear (a reply may exist).
+    throw new TikTokCallError("TikTok answer could not be read as JSON", "unknown");
   }
   return unwrapEnvelope(payload);
 }
