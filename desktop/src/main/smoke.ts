@@ -87,6 +87,10 @@ const PROBE = `(async () => {
   out.reopen = await bridge.workspace.reopenConnect();
   out.disconnect = await bridge.workspace.disconnect();
   out.exportCsv = await bridge.workspace.exportCsv(null);
+  out.tiktokStatus = await bridge.workspace.tiktokStatus();
+  out.tiktokConnect = await bridge.workspace.tiktokConnect();
+  out.tiktokReopen = await bridge.workspace.tiktokReopenConnect();
+  out.tiktokDisconnect = await bridge.workspace.tiktokDisconnect();
   const view = await bridge.gate.get();
   out.gateView = view;
   out.gateHasKey = JSON.stringify(view).includes("pk_");
@@ -176,6 +180,10 @@ export async function runSmoke(ctx: { win: BrowserWindow; gate: PublikGate; conf
     check("reopening a connect link is refused before sign-in", probe.reopen === false, probe.reopen);
     check("Disconnect is refused before sign-in", notSignedIn(probe.disconnect), probe.disconnect);
     check("the CSV download is refused before sign-in", refused(probe.exportCsv), probe.exportCsv);
+    check("the TikTok status is refused before sign-in", notSignedIn(probe.tiktokStatus), probe.tiktokStatus);
+    check("Connect TikTok is refused before sign-in", notSignedIn(probe.tiktokConnect), probe.tiktokConnect);
+    check("reopening a TikTok link is refused before sign-in", probe.tiktokReopen === false, probe.tiktokReopen);
+    check("Disconnect TikTok is refused before sign-in", notSignedIn(probe.tiktokDisconnect), probe.tiktokDisconnect);
     check("the gate view the window gets holds no key", probe.gateHasKey === false && probe.storage === false);
     check("a changed address shows the same gate", probe.screenAfterHash === wanted, probe.screenAfterHash);
     check("the window cannot open another window", probe.windowOpen === true && BrowserWindow.getAllWindows().length === 1);
@@ -281,6 +289,7 @@ async function workspaceTour(ctx: {
   check("an empty balance shows the paused notice", ws.includes("Replies are paused") && (await has("[data-chatmany-no-balance]")));
   check("the workspace shows the last 30 days in three numbers", (await count("[data-summary-tile]")) === 3);
   check("the workspace has the tabs Automations, People and Account", (await has('[data-tab="automations"]')) && (await has('[data-tab="people"]')) && (await has('[data-tab="account"]')));
+  check("the platform switch is there, on Instagram (first run)", await has('[data-platform-switch] [data-platform="instagram"][aria-checked="true"]'));
   await shoot("workspace", "the workspace");
 
   // New automation.

@@ -171,6 +171,8 @@ function fakePublik() {
           state.connects.push(id);
           return json(200, { url: `https://www.instagram.com/oauth/authorize?client_id=smoke&state=app1.${id}`, connect_id: id, expires_at: Math.floor(Date.now() / 1000) + 600 });
         }
+        // The Account tab shows the TikTok connection too (0.1.6): this fake has none.
+        if (req.method === "GET" && url.pathname === "/api/v1/chatmany/tiktok/status") return json(200, { connected: false });
         if (state.connected && req.method === "GET") {
           const path = url.pathname.slice("/api/v1/chatmany/api/".length);
           if (path === "media") return json(200, { media: MEDIA });
