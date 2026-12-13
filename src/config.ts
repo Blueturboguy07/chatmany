@@ -2,7 +2,7 @@
 // or imported from config.json. Both funnel through validateCampaign so the engine can trust
 // the shape. Validation fails loudly on missing media_id / keywords.
 
-import type { AppConfig, Campaign } from "./types";
+import type { AppConfig, Campaign, TikTokCampaign } from "./types";
 
 export class ConfigError extends Error {}
 
@@ -90,6 +90,58 @@ export function validateCampaign(input: unknown, index = 0): Campaign {
     ...(typeof c.since === "number" && c.since > 0 ? { since: Math.floor(c.since) } : {}),
     reward: { type: reward.type as Campaign["reward"]["type"], value: reward.value as string },
     copy: copy as unknown as Campaign["copy"],
+  };
+}
+
+/** TikTok's limit for one comment reply, in characters. */
+export const TIKTOK_REPLY_MAX_CHARS = 150;
+/** How many reply texts one TikTok automation may hold (one is picked at random). */
+export const TIKTOK_REPLY_MAX_TEXTS = 5;
+
+/**
+ * Validate + normalize one TikTok automation. Separate from validateCampaign on purpose: an
+ * Instagram campaign (no `platform`) is validated exactly as before, and a TikTok one needs no
+ * reward and no copy (TikTok has no direct messages), so neither is accepted nor stored.
+ */
+export function validateTikTokCampaign(input: unknown): TikTokCampaign {
+  if (typeof input !== "object" || input === null) throw new ConfigError("campaign must be an object");
+  const c = input as Record<string, unknown>;
+  if (c.platform !== "tiktok") throw new ConfigError("campaign.platform must be \"tiktok\"");
+  if (!isNonEmptyString(c.campaign_id)) throw new ConfigError("campaign.campaign_id is required");
+  if (!isNonEmptyString(c.media_id)) throw new ConfigError("campaign.media_id (the TikTok video id) is required");
+  if (!Array.isArray(c.keywords) || c.keywords.length === 0 || !c.keywords.every(isNonEmptyString)) {
+    throw new ConfigError("campaign.keywords must be a non-empty array of strings");
+  }
+  if (c.exclude !== undefined && (!Array.isArray(c.exclude) || !c.exclude.every(isNonEmptyString))) {
+    throw new ConfigError("campaign.exclude must be an array of strings");
+  }
+  const pr = c.public_reply as Record<string, unknown> | undefined;
+  if (!pr || typeof pr !== "object" || pr.enabled !== true) {
+    throw new ConfigError("campaign.public_reply must be { enabled: true, texts: [...] }");
+  }
+  if (!Array.isArray(pr.texts) || pr.texts.length < 1 || pr.texts.length > TIKTOK_REPLY_MAX_TEXTS) {
+    throw new ConfigError(`campaign.public_reply.texts must hold 1 to ${TIKTOK_REPLY_MAX_TEXTS} texts`);
+  }
+  const texts: string[] = [];
+  for (const t of pr.texts) {
+    if (!isNonEmptyString(t)) throw new ConfigError("campaign.public_reply.texts must be non-empty strings");
+    const trimmed = t.trim();
+    // Characters as TikTok counts them (code points), not UTF-16 units: an emoji is one.
+    if ([...trimmed].length > TIKTOK_REPLY_MAX_CHARS) {
+      throw new ConfigError(`each reply text must be ${TIKTOK_REPLY_MAX_CHARS} characters or fewer`);
+    }
+    texts.push(trimmed);
+  }
+  if (c.name !== undefined && typeof c.name !== "string") throw new ConfigError("campaign.name must be a string");
+  return {
+    campaign_id: c.campaign_id,
+    ...(typeof c.name === "string" ? { name: c.name } : {}),
+    platform: "tiktok",
+    media_id: c.media_id,
+    keywords: c.keywords as string[],
+    exclude: (c.exclude as string[] | undefined) ?? [],
+    public_reply: { enabled: true, texts },
+    ...(typeof c.since === "number" && c.since > 0 ? { since: Math.floor(c.since) } : {}),
   };
 }
 

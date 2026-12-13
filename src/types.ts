@@ -35,6 +35,14 @@ export interface Env {
   INFRA_ADMIN_TOKEN?: string;
   /** Seconds between polls for a hosted tenant without webhooks. Default 90, floor 10. */
   HOSTED_POLL_INTERVAL_SECONDS?: string;
+  /**
+   * The PUBLIC OAuth client id of chatmany's client on the TikTok Social MCP server (Dynamic Client
+   * Registration; no secret exists). Unset: the TikTok routes answer 503 tiktok_not_configured and
+   * no TikTok token can be refreshed.
+   */
+  TIKTOK_CLIENT_ID?: string;
+  /** Seconds between TikTok comment polls for a tenant with a TikTok automation on. Default 30, floor 10. */
+  HOSTED_TIKTOK_POLL_INTERVAL_SECONDS?: string;
 }
 
 /** Env with every hosted binding present. Produced only by `asHosted`. */
@@ -149,6 +157,24 @@ export interface Campaign {
   since?: number;
   reward: RewardConfig;
   copy: CampaignCopy;
+}
+
+/**
+ * A TikTok automation (hosted only). TikTok gives no direct messages, so the whole automation is:
+ * a comment on `media_id` (a TikTok video id) has a keyword and no excluded word, and chatmany
+ * posts ONE public reply under it, picked at random from `public_reply.texts`. No reward, no copy.
+ */
+export interface TikTokCampaign {
+  campaign_id: string;
+  name?: string;
+  platform: "tiktok";
+  /** The TikTok video id. Named as on Instagram so one field name serves both platforms. */
+  media_id: string;
+  keywords: string[];
+  exclude: string[];
+  public_reply: { enabled: true; texts: string[] };
+  /** Unix seconds. Set by the Worker on first save: older comments are never answered. */
+  since?: number;
 }
 
 /** Top-level config file / import payload (Section 7). */
