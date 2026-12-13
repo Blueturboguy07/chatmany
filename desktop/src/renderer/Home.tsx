@@ -124,8 +124,10 @@ export function Home() {
   const disconnected = useCallback(async () => {
     setProblem("");
     toast.success("Disconnected. publik deleted your automations, their numbers and the people list.");
+    // The TikTok side asks again too: it stays when TikTok is connected, but publik decides that.
+    tiktokChanged();
     await load();
-  }, [load]);
+  }, [load, tiktokChanged]);
 
   let screen = "loading";
   let body: React.ReactNode = <LoadingView />;
@@ -203,6 +205,7 @@ export function Home() {
       {tiktokOpened ? (
         <div hidden={platform !== "tiktok"} className="flex flex-1 flex-col" data-platform-view="tiktok">
           <TikTokHome
+            revision={tiktokRevision}
             billing={state.kind === "ready" ? state.billing : null}
             instagram={instagram}
             onShowInstagram={() => choose("instagram")}

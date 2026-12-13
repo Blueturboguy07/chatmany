@@ -1,5 +1,5 @@
 import { CircleAlert, RotateCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AppBilling } from "../../shared/bridge";
 import { UNAVAILABLE } from "../../shared/messages";
@@ -28,6 +28,7 @@ export type TikTokPhase = { phase: "idle" } | { phase: "starting" } | { phase: "
  * survives a look at the Instagram side.
  */
 export function TikTokHome({
+  revision = 0,
   billing,
   instagram,
   onShowInstagram,
@@ -35,6 +36,12 @@ export function TikTokHome({
   onChanged,
   initial,
 }: {
+  /**
+   * Goes up when a connection changed elsewhere (TikTok disconnected on Instagram's Account tab,
+   * Instagram disconnected): the TikTok status is asked again without a loading screen, so an
+   * open builder stays open while TikTok stays connected.
+   */
+  revision?: number;
   /** From the Instagram status answer: publik reads billing once for both platforms. */
   billing: AppBilling | null;
   instagram: Load<StatusView>;
@@ -63,6 +70,24 @@ export function TikTokHome({
     if (initial) return;
     void load();
   }, [initial, load]);
+
+  const seenRevision = useRef(revision);
+  useEffect(() => {
+    if (revision === seenRevision.current) return;
+    seenRevision.current = revision;
+    let live = true;
+    void bridge()
+      .workspace.tiktokStatus()
+      .then((res) => {
+        if (!live || !res.ok) return;
+        const { connect: _connect, ...rest } = res.data;
+        const status = rest as TikTokStatusView;
+        setPage((current) => (current.kind === "ready" && JSON.stringify(current.status) === JSON.stringify(status) ? current : { kind: "ready", status }));
+      });
+    return () => {
+      live = false;
+    };
+  }, [revision]);
 
   const startConnect = useCallback(async () => {
     setFailure(null);
