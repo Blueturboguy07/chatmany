@@ -130,7 +130,7 @@ describe("the Instagram side is the 0.1.5 side", () => {
     const html = renderToStaticMarkup(<Gate view={{ screen: "sign_in", note: null, waiting: false }} />);
     expect(html).toContain(APP_LINE);
     expect(APP_LINE).toBe("chatmany answers comments on Instagram and TikTok.");
-    expect(html.replace(`<p class="text-muted-foreground" data-gate-line>${APP_LINE}</p>`, "")).toBe(fixture("gate-sign-in"));
+    expect(html.replace(`<p class="text-muted-foreground" data-gate-line="true">${APP_LINE}</p>`, "")).toBe(fixture("gate-sign-in"));
   });
 });
 
@@ -346,7 +346,7 @@ describe("the TikTok builder", () => {
     const fresh = builder({ replies: ["x".repeat(151)] });
     expect(fresh).not.toContain('id="tt-media-problem"');
     expect(fresh).toMatch(new RegExp(`id="tt-reply-0-problem"[^>]*>${REPLY_TOO_LONG}`));
-    expect(fresh).toMatch(/text-destructive[^>]*data-tiktok-counter[^>]*>151<!-- -->\/<!-- -->150/);
+    expect(fresh).toMatch(/text-destructive" data-tiktok-counter="true">151\/150</);
   });
 
   it("allows five replies at most", () => {
