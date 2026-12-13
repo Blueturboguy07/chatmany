@@ -1,5 +1,5 @@
 import { CircleAlert, Plus, RotateCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { AppBilling } from "../../shared/bridge";
 import { draftFromCampaign, newDraft, type Draft } from "../../shared/campaign";
@@ -41,6 +41,7 @@ export function Workspace({
   reconnecting,
   onDisconnected,
   initialTab = "automations",
+  accountExtra = null,
 }: {
   status: ConnectedStatus;
   billing?: AppBilling | null;
@@ -48,6 +49,8 @@ export function Workspace({
   reconnecting: boolean;
   onDisconnected: () => void;
   initialTab?: Tab;
+  /** More on the Account tab, under Disconnect: the TikTok connection (0.1.6). */
+  accountExtra?: ReactNode;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab);
   const [media, setMedia] = useState<Load<IgMedia[]>>({ state: "loading" });
@@ -210,6 +213,7 @@ export function Workspace({
       <TabsContent value="account" className="grid gap-4">
         {billing ? <HostingUsage billing={billing} /> : null}
         <DisconnectSection username={status.username} onDisconnected={onDisconnected} />
+        {accountExtra}
         <p className="flex gap-4 text-xs">
           <ExternalLink href="https://publikhq.com/privacy#chatmany" className="text-muted-foreground hover:text-foreground">
             What publik keeps
@@ -253,7 +257,7 @@ function AccountHeader({ status }: { status: ConnectedStatus }) {
 }
 
 /** The publik balance cannot pay: the hosted service sends nothing. publik's words, with the way out. */
-function NoBalanceNotice({ notice }: { notice: { title: string; body: string } }) {
+export function NoBalanceNotice({ notice }: { notice: { title: string; body: string } }) {
   return (
     <Alert variant="destructive" data-chatmany-no-balance>
       <CircleAlert aria-hidden />
@@ -276,14 +280,14 @@ const percent = (share: number) => Math.round(Math.min(1, Math.max(0, share)) * 
  * sentences (never an amount): chatmany's part of the bar first, the other
  * apps' part after it. Without a plan, the prepaid sentence alone.
  */
-function HostingUsage({ billing }: { billing: AppBilling }) {
+export function HostingUsage({ billing, titleId = "chatmany-usage-title" }: { billing: AppBilling; titleId?: string }) {
   const { usage } = billing;
   const hosting = usage.hosting_share;
   const others = hosting !== null && usage.used_share !== null ? Math.max(0, usage.used_share - hosting) : null;
   return (
-    <Card role="region" aria-labelledby="chatmany-usage-title" data-chatmany-usage>
+    <Card role="region" aria-labelledby={titleId} data-chatmany-usage>
       <CardHeader>
-        <h2 id="chatmany-usage-title" className="font-semibold">
+        <h2 id={titleId} className="font-semibold">
           What chatmany uses
         </h2>
       </CardHeader>

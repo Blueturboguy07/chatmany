@@ -20,7 +20,18 @@ import { Card, CardContent, CardDescription, CardHeader } from "./ui/card";
  * the hosted service: the Instagram connection, every automation, its
  * numbers and the people list. It asks first, in a dialog in the page.
  */
-export function DisconnectSection({ username, onDisconnected }: { username: string | null; onDisconnected: () => void }) {
+export function DisconnectSection({
+  username,
+  onDisconnected,
+  title = "Disconnect",
+  titleId = "disconnect-title",
+}: {
+  username: string | null;
+  onDisconnected: () => void;
+  /** The TikTok side's Account tab names the platform: "Disconnect Instagram" (0.1.6). */
+  title?: string;
+  titleId?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
@@ -40,10 +51,10 @@ export function DisconnectSection({ username, onDisconnected }: { username: stri
   }
 
   return (
-    <Card className="border-destructive/30" role="region" aria-labelledby="disconnect-title" data-disconnect>
+    <Card className="border-destructive/30" role="region" aria-labelledby={titleId} data-disconnect>
       <CardHeader>
-        <h2 id="disconnect-title" className="font-semibold">
-          Disconnect
+        <h2 id={titleId} className="font-semibold">
+          {title}
         </h2>
         <CardDescription>Disconnects {who} from publik and deletes everything publik holds for it here: the connection, your automations, their numbers and the people list. This cannot be undone.</CardDescription>
       </CardHeader>
