@@ -92,13 +92,17 @@ export function isTikTokConnectError(value: unknown): value is TikTokConnectErro
   return typeof value === "string" && (TIKTOK_CONNECT_ERRORS as readonly string[]).includes(value);
 }
 
+/**
+ * publik's words for each code (contract section 4), except `expired`: the app says the
+ * desktop contract's sentence, the same one it shows when publik no longer knows the connect.
+ */
 export const TIKTOK_CONNECT_ERROR_TEXT: Record<TikTokConnectError, string> = {
   // TikTok's Cancel and its "Switch account" both end the session the same way.
   cancelled: "TikTok did not finish the connection. If you changed the account in TikTok, press Try again.",
   expired: "The link expired. Press Connect TikTok again.",
-  account_connected_elsewhere: "This TikTok account is already connected to a different publik account. Disconnect it there first, then press Try again.",
+  account_connected_elsewhere: "This TikTok account is already connected to a different publik account. Disconnect it there first, then connect it here.",
   tiktok_account_not_supported: "TikTok did not let this account connect. If the account is private or restricted, change that in TikTok, then press Try again.",
-  failed: "TikTok did not finish connecting this account. Wait a moment, then press Try again.",
+  failed: "TikTok did not finish connecting this account. Try again in a moment.",
 };
 
 export const TIKTOK_TIMEOUT_TEXT = "TikTok did not answer in 10 minutes. Press Try again.";
