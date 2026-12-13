@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import type { AppBilling, StatusAnswer } from "../shared/bridge";
 import { CONNECTED_TEXT, CONNECT_ERROR_TEXT, CONNECT_TIMEOUT_TEXT, UNAVAILABLE, type ConnectError } from "../shared/messages";
 import { OWN_APP_BODY, OWN_APP_PROMPT, OWN_APP_STEP_1, OWN_APP_STEP_2, OWN_APP_TITLE, TOKEN_SHAPE, TOKEN_SHAPE_TEXT } from "../shared/ownApp";
-import type { Platform } from "../shared/tiktok";
+import { instagramDisconnectedText, type Platform } from "../shared/tiktok";
 import type { ConnectedStatus, StatusView } from "../shared/types";
 import { PlatformSwitch, readPlatform, writePlatform } from "./components/PlatformSwitch";
 import { Workspace, type Load } from "./components/Workspace";
@@ -123,7 +123,8 @@ export function Home() {
 
   const disconnected = useCallback(async () => {
     setProblem("");
-    toast.success("Disconnected. publik deleted your automations, their numbers and the people list.");
+    // With TikTok still connected, the toast says that only Instagram went (shared/tiktok.ts).
+    toast.success(await instagramDisconnectedText(() => bridge().workspace.tiktokStatus()));
     // The TikTok side asks again too: it stays when TikTok is connected, but publik decides that.
     tiktokChanged();
     await load();

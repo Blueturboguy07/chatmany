@@ -392,30 +392,36 @@ function ReplyPreview({ draft, status, video, shownReply }: { draft: TikTokDraft
           </div>
         </div>
 
-        <div className="grid gap-3 p-3 text-xs">
-          <div className="flex items-center gap-2 rounded-xl bg-muted/60 p-2">
+        {/* minmax(0,1fr) and min-w-0 all the way down: a long caption or reply never widens the phone past its frame. */}
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3 text-xs">
+          <div className="flex min-w-0 items-center gap-2 rounded-xl bg-muted/60 p-2" data-tiktok-preview-video>
             <TikTokImage src={video?.thumbnail_url} className="h-12 w-9 rounded" />
-            <p className="min-w-0 truncate text-[11px] text-muted-foreground">{video?.caption?.trim() || "On your video"}</p>
+            <p className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground" data-tiktok-preview-caption>
+              {video?.caption?.trim() || "On your video"}
+            </p>
           </div>
 
           <p className="text-[11px] font-medium text-muted-foreground">Comments</p>
-          <div className="grid gap-2.5">
-            <div className="flex gap-2">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
+            <div className="flex min-w-0 gap-2">
               <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground">
                 S
               </span>
-              <div className="min-w-0 [overflow-wrap:anywhere]">
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 <p className="text-[11px] font-semibold text-muted-foreground">someone</p>
                 <p data-tiktok-preview-comment>{keyword}</p>
               </div>
             </div>
-            <div className="ml-9 flex gap-2" data-tiktok-preview-reply>
+            <div className="ml-9 flex min-w-0 gap-2" data-tiktok-preview-reply>
               <TikTokImage src={status.avatar_url} className="size-6 rounded-full text-[10px] font-semibold" fallback={you.slice(0, 1).toUpperCase()} />
-              <div className="min-w-0 [overflow-wrap:anywhere]">
-                <p className="text-[11px] font-semibold text-muted-foreground" translate="no">
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <p className="truncate text-[11px] font-semibold text-muted-foreground" translate="no">
                   @{you}
                 </p>
-                <p className="whitespace-pre-wrap">{reply}</p>
+                {/* overflow-wrap:anywhere (not break-word): it also lets the min-content width shrink, so 150 letters without a space wrap. */}
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" data-tiktok-preview-text>
+                  {reply}
+                </p>
               </div>
             </div>
           </div>

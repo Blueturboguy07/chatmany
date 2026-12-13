@@ -16,6 +16,9 @@ import { TikTokWorkspace } from "../src/renderer/tiktok/TikTokWorkspace";
 import { REPLY_TOO_LONG, newTikTokDraft, type TikTokDraft } from "../src/shared/campaign";
 import {
   APP_LINE,
+  INSTAGRAM_DISCONNECTED_TEXT,
+  INSTAGRAM_DISCONNECTED_TIKTOK_STAYS_TEXT,
+  instagramDisconnectedText,
   TIKTOK_CONNECT,
   TIKTOK_CONNECT_ERRORS,
   TIKTOK_CONNECT_ERROR_TEXT,
@@ -365,6 +368,23 @@ describe("the TikTok builder", () => {
     expect(text(builder({ active: false }))).toContain("Off: nothing is posted until you turn it on.");
   });
 
+  it("the preview keeps a long caption on one line and wraps a 150-letter reply, inside the frame", () => {
+    const long: TikTokVideo = { ...VIDEOS[0]!, caption: "I built an app that answers my comments for me, and this caption goes on and on past the frame" };
+    const html = renderToStaticMarkup(
+      <TikTokBuilder initial={{ ...newTikTokDraft(), media_id: long.id, keywords: "app", replies: ["x".repeat(150)] }} media={{ state: "ready", data: [long] }} onRetryMedia={noop} status={TT} onCancel={noop} onSaved={noop} />,
+    );
+    const preview = html.slice(html.indexOf("data-tiktok-preview="));
+    // Every level from the phone's body down to the text may shrink below its content.
+    expect(preview).toMatch(/class="grid grid-cols-\[minmax\(0,1fr\)\] gap-3 p-3 text-xs"/);
+    expect(preview).toMatch(/class="flex min-w-0 items-center[^"]*" data-tiktok-preview-video/);
+    expect(preview).toMatch(/class="min-w-0 flex-1 truncate[^"]*" data-tiktok-preview-caption="true">I built an app that answers my comments for me/);
+    expect(preview).toMatch(/class="grid grid-cols-\[minmax\(0,1fr\)\] gap-2.5"/);
+    expect(preview).toMatch(/class="ml-9 flex min-w-0 gap-2" data-tiktok-preview-reply/);
+    expect(preview).toMatch(new RegExp(`class="whitespace-pre-wrap \\[overflow-wrap:anywhere\\]" data-tiktok-preview-text="true">${"x".repeat(150)}<`));
+    // The phone frame cuts nothing it should show: it is the only box that hides overflow.
+    expect(preview).toContain('class="overflow-hidden rounded-[2rem] border-[6px] border-phone bg-background shadow-sm"');
+  });
+
   it("editing: the saved values, and Save changes", () => {
     const html = builder({ campaign_id: "tt-guide-1", name: "Guide", media_id: VIDEOS[0]!.id, keywords: "guide", replies: ["Check my bio!"] });
     expect(text(html)).toContain("Edit automation");
@@ -378,6 +398,30 @@ describe("the TikTok builder", () => {
     expect(render({ state: "loading" })).toContain('data-slot="skeleton"');
     expect(text(render({ state: "error", message: "TikTok is not connected. Connect it first." }))).toContain("Your videos didn’t load. TikTok is not connected. Connect it first. Try again");
     expect(text(render({ state: "ready", data: [] }))).toContain("This account has no videos yet. Post on TikTok first, then try again. Try again");
+  });
+});
+
+describe("the toast after Instagram's Disconnect", () => {
+  const read = (answer: unknown) => () => Promise.resolve(answer as never);
+
+  it("keeps the 0.1.5 sentence word for word when TikTok is not connected, unknown, or the read failed", async () => {
+    expect(INSTAGRAM_DISCONNECTED_TEXT).toBe("Disconnected. publik deleted your automations, their numbers and the people list.");
+    expect(await instagramDisconnectedText(read({ ok: true, data: { connected: false } }))).toBe(INSTAGRAM_DISCONNECTED_TEXT);
+    expect(await instagramDisconnectedText(read({ ok: false, status: 0, error: "unreachable", message: "x" }))).toBe(INSTAGRAM_DISCONNECTED_TEXT);
+    expect(await instagramDisconnectedText(read({ ok: true, data: null }))).toBe(INSTAGRAM_DISCONNECTED_TEXT);
+    expect(await instagramDisconnectedText(() => Promise.reject(new Error("ipc closed")))).toBe(INSTAGRAM_DISCONNECTED_TEXT);
+  });
+
+  it("says that only Instagram went when TikTok is still connected", async () => {
+    expect(INSTAGRAM_DISCONNECTED_TIKTOK_STAYS_TEXT).toBe("Instagram is disconnected. publik deleted your Instagram automations, their numbers and the people list. TikTok stays connected.");
+    expect(await instagramDisconnectedText(read({ ok: true, data: TT }))).toBe(INSTAGRAM_DISCONNECTED_TIKTOK_STAYS_TEXT);
+    expect(await instagramDisconnectedText(read({ ok: true, data: { ...TT, status: "needs_reconnect" } }))).toBe(INSTAGRAM_DISCONNECTED_TIKTOK_STAYS_TEXT);
+  });
+
+  it("is the toast Home shows, after one TikTok status read", () => {
+    const source = readFileSync(join(__dirname, "..", "src/renderer/Home.tsx"), "utf8");
+    expect(source).toContain("toast.success(await instagramDisconnectedText(() => bridge().workspace.tiktokStatus()));");
+    expect(source).not.toContain("Disconnected. publik deleted");
   });
 });
 

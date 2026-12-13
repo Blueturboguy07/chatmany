@@ -16,6 +16,7 @@
  *   GET  /api/v1/chatmany/api/tiktok/media          {media: TikTokVideo[]}
  *   GET  /api/v1/chatmany/api/{campaigns,dashboard,contacts,contacts/export}?platform=tiktok
  */
+import type { ApiResult, TikTokStatusAnswer } from "./bridge";
 import { UNAVAILABLE, plainError } from "./messages";
 
 export const PLATFORMS = ["instagram", "tiktok"] as const;
@@ -155,6 +156,27 @@ export const TIKTOK_ACCOUNT = {
   dialogBody: "This removes your TikTok automations and people from chatmany. Your TikTok account does not change.",
   confirm: "Yes, disconnect TikTok",
 } as const;
+
+// ---------- Instagram's Disconnect ----------
+
+/** The 0.1.5 toast after Instagram's Disconnect, word for word. */
+export const INSTAGRAM_DISCONNECTED_TEXT = "Disconnected. publik deleted your automations, their numbers and the people list.";
+/** The same toast while TikTok is connected: publik removed the Instagram side only. */
+export const INSTAGRAM_DISCONNECTED_TIKTOK_STAYS_TEXT = "Instagram is disconnected. publik deleted your Instagram automations, their numbers and the people list. TikTok stays connected.";
+
+/**
+ * The toast after Instagram's Disconnect. `readTikTok` asks publik for the TikTok status once,
+ * after the disconnect; only a read that says connected changes the 0.1.5 sentence. A failed
+ * read counts as not connected.
+ */
+export async function instagramDisconnectedText(readTikTok: () => Promise<ApiResult<TikTokStatusAnswer>>): Promise<string> {
+  try {
+    const res = await readTikTok();
+    return res.ok && res.data?.connected === true ? INSTAGRAM_DISCONNECTED_TIKTOK_STAYS_TEXT : INSTAGRAM_DISCONNECTED_TEXT;
+  } catch {
+    return INSTAGRAM_DISCONNECTED_TEXT;
+  }
+}
 
 // ---------- errors ----------
 
