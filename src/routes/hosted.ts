@@ -408,7 +408,11 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
       return json({ tenant_id: tenantId, month: await new TenantDb(env.DB, tenantId).usageForMonth() });
     }
     if (action === "export" && method === "GET") {
-      return json({ ...(await new TenantDb(env.DB, tenantId).exportAll()), ...(await new TikTokDb(env.DB, tenantId).exportAll()) });
+      const tiktok = await new TikTokDb(env.DB, tenantId).exportAll().catch((e: unknown) => {
+        if (/no such table/i.test(e instanceof Error ? e.message : String(e))) return {}; // no 0008 yet
+        throw e;
+      });
+      return json({ ...(await new TenantDb(env.DB, tenantId).exportAll()), ...tiktok });
     }
     if (action === "pause" && method === "POST") {
       await patchTenant(env.DB, tenantId, { status: "paused_meta", paused_reason: "paused by publik" });
