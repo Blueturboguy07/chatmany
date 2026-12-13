@@ -1,4 +1,6 @@
 // Copied from publik lib/chatmany-hosted/campaign.ts (the web page's code). Keep the two in step.
+// The TikTok part at the end is the desktop app's own.
+import type { TikTokCampaign, TikTokCampaignRow } from "./tiktok";
 import type { Campaign, CampaignRow } from "./types";
 
 /**
@@ -211,6 +213,104 @@ export function campaignFromDraft(draft: Draft, idSuffix: string): Campaign {
       follow_button: draft.follow_button.trim() || DEFAULT_FOLLOW_BUTTON,
       email_ask: draft.email_ask.trim() || DEFAULT_EMAIL_ASK,
       delivery,
+    },
+  };
+}
+
+// ---------- TikTok (desktop only: publik's web page has no TikTok builder) ----------
+
+/** TikTok's limit for one comment reply, and the most texts one automation rotates. */
+export const TIKTOK_REPLY_MAX = 150;
+export const TIKTOK_REPLIES_MAX = 5;
+
+/** The TikTok builder's form: a video, keywords, and 1 to 5 reply texts. No DM, no link, no gate. */
+export interface TikTokDraft {
+  /** "" until the first save. */
+  campaign_id: string;
+  name: string;
+  media_id: string;
+  /** As typed: comma separated. */
+  keywords: string;
+  exclude: string;
+  /** One entry per reply field, as typed. */
+  replies: string[];
+  active: boolean;
+  /** The saved automation this draft edits, so fields the form does not show (`since`) survive a save. */
+  original: TikTokCampaign | null;
+}
+
+export function newTikTokDraft(): TikTokDraft {
+  return { campaign_id: "", name: "", media_id: "", keywords: "", exclude: "", replies: [""], active: true, original: null };
+}
+
+function tiktokCampaignOnly(c: TikTokCampaignRow | TikTokCampaign): TikTokCampaign {
+  const copy: Record<string, unknown> = { ...c };
+  delete copy.active;
+  delete copy.archived;
+  delete copy.updated_at;
+  return copy as unknown as TikTokCampaign;
+}
+
+export function tiktokDraftFromCampaign(c: TikTokCampaignRow | TikTokCampaign): TikTokDraft {
+  const texts = (c.public_reply?.texts ?? []).slice(0, TIKTOK_REPLIES_MAX);
+  return {
+    campaign_id: c.campaign_id,
+    name: c.name ?? "",
+    media_id: c.media_id,
+    keywords: (c.keywords ?? []).join(", "),
+    exclude: (c.exclude ?? []).join(", "),
+    replies: texts.length > 0 ? texts : [""],
+    active: "active" in c ? Boolean(c.active) : true,
+    original: tiktokCampaignOnly(c),
+  };
+}
+
+/** A reply's length as the limit counts it: the text that is sent, without the spaces around it. */
+export function replyLength(text: string): number {
+  return text.trim().length;
+}
+
+export type TikTokField = "media" | "keywords" | `reply-${number}`;
+export type TikTokDraftProblem = { field: TikTokField; message: string };
+
+export const REPLY_TOO_LONG = `Shorten this reply to ${TIKTOK_REPLY_MAX} characters or fewer.`;
+
+/** Everything stopping a save, in the builder's words, in the order of the form. Empty: it can be saved. */
+export function tiktokDraftProblems(draft: TikTokDraft): TikTokDraftProblem[] {
+  const problems: TikTokDraftProblem[] = [];
+  if (!draft.media_id) problems.push({ field: "media", message: "Pick the video this automation watches." });
+  if (splitWords(draft.keywords).length === 0) problems.push({ field: "keywords", message: "Add at least one keyword." });
+  draft.replies.forEach((text, i) => {
+    const field = `reply-${i}` as const;
+    if (i >= TIKTOK_REPLIES_MAX) problems.push({ field, message: `Remove this reply: ${TIKTOK_REPLIES_MAX} replies is the most.` });
+    else if (replyLength(text) === 0) problems.push({ field, message: draft.replies.length > 1 ? "Write this reply, or remove it." : "Write the reply." });
+    else if (replyLength(text) > TIKTOK_REPLY_MAX) problems.push({ field, message: REPLY_TOO_LONG });
+  });
+  return problems;
+}
+
+/**
+ * The TikTok automation to save. `idSuffix` names a new one, as for Instagram,
+ * and the id starts with "tt-". The replies are trimmed; the caller saves
+ * only a draft without problems (tiktokDraftProblems).
+ */
+export function tiktokCampaignFromDraft(draft: TikTokDraft, idSuffix: string): TikTokCampaign {
+  const keywords = splitWords(draft.keywords);
+  const name = draft.name.trim() || `Comment ${keywords[0] ?? "keyword"}`;
+  return {
+    ...(draft.original ?? {}),
+    campaign_id: draft.campaign_id || `tt-${slugOf(name)}-${idSuffix}`,
+    name,
+    platform: "tiktok",
+    media_id: draft.media_id,
+    keywords,
+    exclude: splitWords(draft.exclude),
+    public_reply: {
+      enabled: true,
+      texts: draft.replies
+        .map((text) => text.trim())
+        .filter(Boolean)
+        .slice(0, TIKTOK_REPLIES_MAX),
     },
   };
 }

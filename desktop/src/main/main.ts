@@ -5,6 +5,7 @@ import { extname, join, normalize, sep } from "node:path";
 import { startUpdates, type PublikUpdates } from "../../publik-updater.cjs";
 import { CHANNELS, allowedApiPath, type GateView } from "../shared/bridge";
 import { OWN_APP_PROMPT } from "../shared/ownApp";
+import { isPlatform } from "../shared/tiktok";
 import { ChatmanyClient, NOT_SIGNED_IN } from "./chatmany";
 import { keychainStore } from "./keystore";
 import { PUBLIK_ORIGIN, PublikGate, publikDir, telemetryInstallId, usageOff, type PublikOs } from "./publik";
@@ -20,7 +21,8 @@ import { isOpenableUrl } from "./urls";
  * Window rules: context isolation on, Node integration off, sandbox on; the
  * page is served from app://chatmany/ with a strict CSP; it may not open
  * windows, navigate away, embed web views or ask for permissions. Links
- * open in the system browser, and only publik's and Instagram's.
+ * open in the system browser, and only publik's, Instagram's and TikTok's
+ * video pages (www.tiktok.com).
  */
 
 const SCHEME = "app";
@@ -32,13 +34,14 @@ const RENDERER_DIR = join(__dirname, "..", "dist", "renderer");
  * The page's rules. Scripts come only from the app itself. Styles may also be
  * inline: the dialogs (Radix) and the toasts (Sonner) add their own <style>
  * elements. Instagram serves profile pictures and post previews from the two
- * image hosts.
+ * image hosts; TikTok serves avatars and video covers from its CDN hosts
+ * (tiktokcdn.com, and the -us and -eu copies).
  */
 const CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://*.cdninstagram.com https://*.fbcdn.net",
+  "img-src 'self' data: https://*.cdninstagram.com https://*.fbcdn.net https://*.tiktokcdn.com https://*.tiktokcdn-us.com https://*.tiktokcdn-eu.com",
   "font-src 'self'",
   "connect-src 'none'",
   "base-uri 'none'",
@@ -87,6 +90,7 @@ const OS: PublikOs = platform() === "darwin" ? "macos" : platform() === "win32" 
 
 let win: BrowserWindow | null = null;
 let lastConnectUrl: string | null = null;
+let lastTikTokConnectUrl: string | null = null;
 /** A test build running the CI update proof (publik-updater.cjs): no window, no publik, nothing else. */
 let updaterTestRun = false;
 /** Smoke test: the pages the app asked the system browser to open, instead of opening them. */
@@ -206,21 +210,23 @@ function registerIpc(): void {
       const opts = init && typeof init === "object" ? (init as { method?: unknown; body?: unknown }) : {};
       const allowed = allowedApiPath(path, opts.method);
       if (!allowed) return { ok: false as const, status: 404, error: "not_found", message: "chatmany cannot do that." };
-      return client.api(allowed.path, allowed.query, (opts.method as "GET" | "POST" | undefined) ?? "GET", opts.body);
+      const platform = (opts as { platform?: unknown }).platform;
+      return client.api(allowed.path, allowed.query, (opts.method as "GET" | "POST" | undefined) ?? "GET", opts.body, isPlatform(platform) ? platform : undefined);
     },
     NOT_SIGNED_IN,
   );
 
   handle(
     CHANNELS.exportCsv,
-    async (campaignId: unknown) => {
+    async (campaignId: unknown, platform: unknown) => {
       if (!signedIn()) return { ok: false as const, message: NOT_SIGNED_IN.message };
-      const res = await client.exportCsv(typeof campaignId === "string" && campaignId ? campaignId : null);
+      if (platform !== undefined && platform !== null && !isPlatform(platform)) return { ok: false as const, message: "chatmany cannot do that." };
+      const res = await client.exportCsv(typeof campaignId === "string" && campaignId ? campaignId : null, isPlatform(platform) ? platform : undefined);
       if (!res.ok) return { ok: false as const, message: res.message };
       if (!win) return { ok: false as const, message: "chatmany could not save the file." };
       const pick = await dialog.showSaveDialog(win, {
         title: "Save the people list",
-        defaultPath: join(app.getPath("downloads"), "chatmany-people.csv"),
+        defaultPath: join(app.getPath("downloads"), platform === "tiktok" ? "chatmany-tiktok-people.csv" : "chatmany-people.csv"),
         filters: [{ name: "CSV", extensions: ["csv"] }],
       });
       if (pick.canceled || !pick.filePath) return { ok: true as const, saved: false };
@@ -233,6 +239,34 @@ function registerIpc(): void {
     },
     { ok: false as const, message: "Refused." },
   );
+
+  // TikTok: the same doors as Instagram's, behind the same gate. The consent page opens in the system browser.
+  handle(CHANNELS.tiktokStatus, (connectId: unknown) => (signedIn() ? client.tiktokStatus(typeof connectId === "string" ? connectId : undefined) : NOT_SIGNED_IN), NOT_SIGNED_IN);
+
+  handle(
+    CHANNELS.tiktokConnect,
+    async () => {
+      if (!signedIn()) return NOT_SIGNED_IN;
+      const res = await client.tiktokConnectUrl();
+      if (!res.ok) return res;
+      lastTikTokConnectUrl = res.data.url;
+      openInBrowser(res.data.url);
+      return { ok: true as const, data: { connect_id: res.data.connect_id, expires_at: res.data.expires_at } };
+    },
+    NOT_SIGNED_IN,
+  );
+
+  handle(
+    CHANNELS.tiktokReopenConnect,
+    () => {
+      if (!signedIn() || !lastTikTokConnectUrl) return false;
+      openInBrowser(lastTikTokConnectUrl);
+      return true;
+    },
+    false,
+  );
+
+  handle(CHANNELS.tiktokDisconnect, () => (signedIn() ? client.tiktokDisconnect() : NOT_SIGNED_IN), NOT_SIGNED_IN);
 
   handle(
     CHANNELS.openExternal,

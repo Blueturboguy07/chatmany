@@ -27,11 +27,15 @@ const bridge: ChatmanyBridge = {
     connectToken: (token) => ipcRenderer.invoke("workspace:connect-token", token),
     disconnect: () => ipcRenderer.invoke("workspace:disconnect"),
     api: (path, init) => ipcRenderer.invoke("workspace:api", path, init ?? {}),
-    exportCsv: (campaignId) => ipcRenderer.invoke("workspace:export-csv", campaignId),
+    exportCsv: (campaignId, platform) => ipcRenderer.invoke("workspace:export-csv", campaignId, platform),
+    tiktokStatus: (connectId) => ipcRenderer.invoke("workspace:tiktok-status", connectId),
+    tiktokConnect: () => ipcRenderer.invoke("workspace:tiktok-connect"),
+    tiktokReopenConnect: () => ipcRenderer.invoke("workspace:tiktok-reopen-connect"),
+    tiktokDisconnect: () => ipcRenderer.invoke("workspace:tiktok-disconnect"),
   },
   openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
   copyOwnAppPrompt: () => ipcRenderer.invoke("app:copy-own-app-prompt"),
-  info: { version: "0.1.5", platform: process.platform },
+  info: { version: "0.1.6", platform: process.platform },
 };
 
 contextBridge.exposeInMainWorld("chatmany", bridge);

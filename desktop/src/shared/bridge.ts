@@ -8,6 +8,7 @@
  * sign-in gate is not passed.
  */
 import type { ConnectError } from "./messages";
+import type { Platform, TikTokConnectError, TikTokStatusView } from "./tiktok";
 import type { StatusView } from "./types";
 
 /** The sign-in gate, as the window draws it. Never carries the key. */
@@ -53,6 +54,16 @@ export interface AppBilling {
 
 export type StatusAnswer = StatusView & { connect?: ConnectProgress; billing?: AppBilling | null };
 
+/** How one TikTok connect is going (GET /api/v1/chatmany/tiktok/status?connect_id=). */
+export type TikTokConnectProgress =
+  | { state: "waiting" }
+  | { state: "connected" }
+  | { state: "failed"; error: TikTokConnectError; message: string }
+  /** publik no longer knows this connect (it expired). */
+  | { state: "unknown" };
+
+export type TikTokStatusAnswer = TikTokStatusView & { connect?: TikTokConnectProgress };
+
 export interface ConnectStarted {
   connect_id: string;
   /** Unix seconds. */
@@ -78,11 +89,23 @@ export interface ChatmanyBridge {
     /** Connects with a token the creator made in their own Meta app. The token goes to publik once and is not kept here. */
     connectToken(token: string): Promise<ApiResult<{ ok: boolean }>>;
     disconnect(): Promise<ApiResult<{ ok: boolean; deleted: boolean }>>;
-    api<T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown }): Promise<ApiResult<T>>;
-    /** Downloads the people list as CSV and asks where to save it. */
-    exportCsv(campaignId: string | null): Promise<SaveResult>;
+    /**
+     * A workspace call (the allow-list below). `platform` is never sent: it picks the words
+     * for a failure, so a failed TikTok call does not talk about Instagram.
+     */
+    api<T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown; platform?: Platform }): Promise<ApiResult<T>>;
+    /** Downloads the people list as CSV and asks where to save it. `platform` "tiktok": the TikTok people. */
+    exportCsv(campaignId: string | null, platform?: Platform): Promise<SaveResult>;
+    /** The TikTok connection, and with a connect id how that connect is going. */
+    tiktokStatus(connectId?: string): Promise<ApiResult<TikTokStatusAnswer>>;
+    /** Asks publik for a one-time TikTok link and opens it in the system browser. */
+    tiktokConnect(): Promise<ApiResult<ConnectStarted>>;
+    /** Opens the last TikTok link again (same link). */
+    tiktokReopenConnect(): Promise<boolean>;
+    /** Disconnects TikTok only: its automations and people go; Instagram stays. */
+    tiktokDisconnect(): Promise<ApiResult<{ ok: boolean; deleted: boolean }>>;
   };
-  /** Opens a publik or Instagram page in the system browser. Other addresses are refused. */
+  /** Opens a publik, Instagram or TikTok page in the system browser. Other addresses are refused. */
   openExternal(url: string): Promise<boolean>;
   /** Puts the "make your own Meta app" prompt on the clipboard. No other text can be copied this way. */
   copyOwnAppPrompt(): Promise<boolean>;
@@ -102,6 +125,10 @@ export const CHANNELS = {
   disconnect: "workspace:disconnect",
   api: "workspace:api",
   exportCsv: "workspace:export-csv",
+  tiktokStatus: "workspace:tiktok-status",
+  tiktokConnect: "workspace:tiktok-connect",
+  tiktokReopenConnect: "workspace:tiktok-reopen-connect",
+  tiktokDisconnect: "workspace:tiktok-disconnect",
   openExternal: "app:open-external",
   copyOwnAppPrompt: "app:copy-own-app-prompt",
 } as const;
@@ -120,9 +147,14 @@ const API_PATHS: Readonly<Record<string, readonly ("GET" | "POST")[]>> = {
   "campaigns/delete": ["POST"],
   dashboard: ["GET"],
   contacts: ["GET"],
+  "tiktok/status": ["GET"],
+  "tiktok/media": ["GET"],
 };
 
 const QUERY_KEYS = new Set(["archived", "campaign_id", "days"]);
+
+/** `platform` (exactly "instagram" or "tiktok", once) only on these reads, as publik's proxy allows. */
+const PLATFORM_PATHS = new Set(["campaigns", "dashboard", "contacts"]);
 
 /** `path` as the window sent it (with an optional query), or null when it is not on the list. */
 export function allowedApiPath(raw: unknown, method: unknown): { path: string; query: string } | null {
@@ -132,6 +164,10 @@ export function allowedApiPath(raw: unknown, method: unknown): { path: string; q
   const [path, query = ""] = raw.split("?", 2) as [string, string?];
   if (!Object.hasOwn(API_PATHS, path) || !API_PATHS[path]!.includes(verb)) return null;
   const params = new URLSearchParams(query);
-  for (const key of params.keys()) if (!QUERY_KEYS.has(key)) return null;
+  for (const [key, value] of params) {
+    if (key === "platform") {
+      if (verb !== "GET" || !PLATFORM_PATHS.has(path) || params.getAll(key).length !== 1 || (value !== "instagram" && value !== "tiktok")) return null;
+    } else if (!QUERY_KEYS.has(key)) return null;
+  }
   return { path, query: params.toString() };
 }
