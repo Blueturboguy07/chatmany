@@ -152,10 +152,16 @@ export class TenantDO implements DurableObject {
         await this.arm(tenantId);
         return json({ ok: true });
       }
-      case "/tiktok/arm":
+      case "/tiktok/arm": {
+        // The cron restarting a TikTok tenant (every minute): add the TikTok job only if it is
+        // missing, so the idle tenant's slow cadence and a cooldown keep their times. No
+        // Instagram job is made for a TikTok-only tenant.
+        if ((await this.ctx.storage.get<number>(K_NEXT_TIKTOK)) === undefined) await this.ctx.storage.put(K_NEXT_TIKTOK, now());
+        await this.arm(tenantId, false);
+        return json({ ok: true });
+      }
       case "/tiktok/kick": {
-        // TikTok connected, an automation saved, or the cron restarting a TikTok tenant: poll soon.
-        // Only the TikTok job is added; no Instagram job is made for a TikTok-only tenant.
+        // A TikTok automation was saved or switched: read now, not at the end of a slow interval.
         await this.ctx.storage.put(K_NEXT_TIKTOK, now());
         await this.arm(tenantId, false);
         return json({ ok: true });
@@ -324,6 +330,10 @@ export class TenantDO implements DurableObject {
         if (await due("usage", USAGE_INTERVAL_SECONDS)) await parts.runner.flushUsage(true);
       }
       if (await due("refresh", REFRESH_INTERVAL_SECONDS)) await this.refreshToken(tenantId);
+    } else if ((await this.ctx.storage.get<number>(K_NEXT + "poll")) !== undefined) {
+      // Instagram was disconnected while a run was in flight and left its jobs behind: drop them,
+      // so the alarm keeps only the TikTok time.
+      await this.forgetInstagram();
     }
 
     // TikTok: its own next-due time, after the Instagram work. A failure here never fails the
@@ -342,7 +352,7 @@ export class TenantDO implements DurableObject {
         return;
       }
       if (report === "needs_reconnect" || report.stop) {
-        // Stop polling until the creator connects again (/tiktok/arm on connect).
+        // Stop polling until the creator connects again (/tiktok/connected on connect).
         await this.ctx.storage.delete(K_NEXT_TIKTOK);
         return;
       }
