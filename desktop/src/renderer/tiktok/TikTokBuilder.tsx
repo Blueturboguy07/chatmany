@@ -226,7 +226,7 @@ export function TikTokBuilder({
               </Field>
             </fieldset>
 
-            <fieldset className="grid gap-3" data-tiktok-replies>
+            <fieldset className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" data-tiktok-replies>
               <legend className="mb-1 text-sm font-medium">3. Your reply</legend>
               <Help id="tt-replies-help">chatmany posts it under each comment that has a keyword. Write up to {TIKTOK_REPLIES_MAX}: chatmany picks one at random.</Help>
               {draft.replies.map((text, i) => {
@@ -249,6 +249,8 @@ export function TikTokBuilder({
                         onChange={(e) => setReply(i, e.target.value)}
                         onFocus={() => setShownReply(i)}
                         rows={2}
+                        // The text box sizes itself to its text: without this, one long word (a link) makes it wider than the page.
+                        className="min-w-0 [overflow-wrap:anywhere]"
                         placeholder={i === 0 ? "Thanks! The link is in my bio." : "Another way to say it"}
                         aria-invalid={problem ? true : undefined}
                         aria-describedby={[`tt-${field}-count`, problem ? `tt-${field}-problem` : null, i === 0 ? "tt-replies-help" : null].filter(Boolean).join(" ")}
