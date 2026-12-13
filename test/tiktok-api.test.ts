@@ -466,3 +466,27 @@ describe("GET /hosted/tenants/{id}/export", () => {
     expect(text).not.toContain("tt-access");
   });
 });
+
+describe("before migration 0008 is applied", () => {
+  it("every Instagram route still works", async () => {
+    const { env, ctx, dispatches } = makeHostedEnv();
+    for (const t of ["tiktok_accounts", "tiktok_oauth_states", "tiktok_campaigns", "tiktok_comments", "tiktok_people", "tiktok_events"]) {
+      await env.DB.prepare(`DROP TABLE ${t}`).run();
+    }
+    const id = (await createTenant(env, { publik_user_id: "u1", meta_app_kind: "publik" })).tenant.tenant_id;
+    await patchTenant(env.DB, id, { status: "active" });
+    expect((await getJson<{ tenant: { tiktok_connected: boolean } }>(env, ctx, `/hosted/tenants/${id}`)).tenant.tiktok_connected).toBe(false);
+    expect((await getJson<{ tenants: unknown[] }>(env, ctx, `/hosted/tenants?publik_user_id=u1`)).tenants).toHaveLength(1);
+    expect((await call(env, ctx, "POST", `/hosted/tenants/${id}/api/campaigns`, { campaign: igCampaign("ig"), active: true })).status).toBe(200);
+    expect((await call(env, ctx, "POST", `/hosted/tenants/${id}/api/campaigns/status`, { campaign_id: "ig", active: true })).status).toBe(200);
+    expect((await getJson<{ campaigns: unknown[] }>(env, ctx, `/hosted/tenants/${id}/api/campaigns`)).campaigns).toHaveLength(1);
+    expect((await call(env, ctx, "GET", `/hosted/tenants/${id}/api/dashboard?campaign_id=ig`)).status).toBe(200);
+    expect((await call(env, ctx, "GET", `/hosted/tenants/${id}/api/contacts?campaign_id=ig`)).status).toBe(200);
+    expect((await call(env, ctx, "GET", `/hosted/tenants/${id}/export`)).status).toBe(200);
+    dispatches.length = 0;
+    await fanOutTick(env);
+    expect(dispatches.map((d) => d.path)).toEqual(["/arm"]);
+    expect((await call(env, ctx, "DELETE", `/hosted/tenants/${id}`)).status).toBe(200);
+    expect(await getTenant(env.DB, id)).toBeNull();
+  });
+});
