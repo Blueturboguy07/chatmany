@@ -12,8 +12,12 @@
 
 import { InstagramClient } from "../api/client";
 import { refreshLongLivedToken } from "../api/client";
+import { McpTikTokClient } from "../api/tiktokMcp";
+import { refreshTikTokToken } from "../auth/tiktokOauth";
 import type { HostedEnv, NormalizedEvent } from "../types";
 import { TenantDb, now } from "./db";
+import { TikTokDb, openTikTokTokens, sealTikTokSecret } from "./tiktokDb";
+import { TT_KEYS, TikTokRunner } from "./tiktokRunner";
 import { BalanceGate, readBalanceState } from "./balance";
 import { UsageMeter, readMeterState } from "./metering";
 
@@ -57,6 +61,50 @@ const REFRESH_INTERVAL_SECONDS = 24 * 60 * 60;
 const USAGE_INTERVAL_SECONDS = 60;
 
 const K_NEXT = "next:";
+/** The TikTok poll's next-due time. Present only while the tenant has a TikTok account to poll. */
+const K_NEXT_TIKTOK = K_NEXT + "tiktok";
+
+/** Default TikTok poll cadence and its floor (HOSTED_TIKTOK_POLL_INTERVAL_SECONDS). */
+const DEFAULT_TIKTOK_POLL_INTERVAL_SECONDS = 30;
+const MIN_TIKTOK_POLL_INTERVAL_SECONDS = 10;
+
+export function tiktokPollIntervalSeconds(env: { HOSTED_TIKTOK_POLL_INTERVAL_SECONDS?: string }): number {
+  const n = Number(env.HOSTED_TIKTOK_POLL_INTERVAL_SECONDS);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_TIKTOK_POLL_INTERVAL_SECONDS;
+  return Math.max(MIN_TIKTOK_POLL_INTERVAL_SECONDS, Math.floor(n));
+}
+
+/**
+ * What the Instagram runner keeps in this object's storage (runner.ts, and the jobs' next-due
+ * times). The Instagram-only disconnect deletes exactly these, plus every `sweep_cursor:` key. The
+ * usage meter's queue (usage:*) and the balance answer (balance:*) stay: they are billing, and a
+ * queued batch must still reach publik.
+ */
+const INSTAGRAM_KEYS = [
+  "rate_limited_until",
+  "rate_limited_streak",
+  "last_send_at_ms",
+  "paused_credit",
+  "sweep_media_idx",
+  "media_hot",
+  "media_cold_idx",
+  "graph_usage",
+  "last_send_failure",
+  "msg_poll_cursor",
+  K_NEXT + "poll",
+  K_NEXT + "sweep",
+  K_NEXT + "usage",
+  K_NEXT + "refresh",
+];
+const INSTAGRAM_KEY_PREFIXES = ["sweep_cursor:"];
+
+/**
+ * True when this tenant has (or had) an Instagram side whose jobs the alarm must keep. A tenant
+ * still `connecting` with no token never had an Instagram alarm: a TikTok-only tenant.
+ */
+function instagramKnown(t: TenantRow): boolean {
+  return t.status !== "connecting" || t.meta_token_encrypted !== null;
+}
 
 export class TenantDO implements DurableObject {
   constructor(
@@ -103,6 +151,57 @@ export class TenantDO implements DurableObject {
       case "/arm": {
         await this.arm(tenantId);
         return json({ ok: true });
+      }
+      case "/tiktok/arm":
+      case "/tiktok/kick": {
+        // TikTok connected, an automation saved, or the cron restarting a TikTok tenant: poll soon.
+        // Only the TikTok job is added; no Instagram job is made for a TikTok-only tenant.
+        await this.ctx.storage.put(K_NEXT_TIKTOK, now());
+        await this.arm(tenantId, false);
+        return json({ ok: true });
+      }
+      case "/tiktok/forget": {
+        // TikTok disconnected: forget its cursors, cooldown and schedule. Instagram is untouched.
+        await this.forgetTikTok();
+        await this.arm(tenantId, false);
+        return json({ ok: true });
+      }
+      case "/tiktok/poll": {
+        const tenant = await getTenant(this.env.DB, tenantId);
+        if (!tenant) return json({ error: "unknown tenant" }, 404);
+        const report = await this.runTikTok(tenant);
+        return json({ ok: true, report });
+      }
+      case "/tiktok/refresh": {
+        // The Worker's media and status routes need a live token. Only this object refreshes, one
+        // at a time: two refreshes of one rotating refresh token could lock the account out.
+        const tenant = await getTenant(this.env.DB, tenantId);
+        if (!tenant) return json({ error: "unknown tenant" }, 404);
+        const status = await this.tiktokExclusive(async () => {
+          const tt = await this.tiktokRunner(tenant);
+          if (tt === "none") return "not_connected";
+          if (tt === "needs_reconnect") return "needs_reconnect";
+          return await tt.ensureFresh();
+        });
+        return json({ ok: true, status });
+      }
+      case "/instagram/forget": {
+        // The Instagram-only disconnect (the tenant keeps TikTok). Report the usage still pending,
+        // like /retire, then forget only what the Instagram runner keeps. The object is not
+        // retired: the TikTok poll still needs its alarm.
+        let flushed = false;
+        try {
+          const parts = await this.parts(tenantId);
+          if (parts) {
+            await parts.runner.flushUsage(true);
+            flushed = true;
+          }
+        } catch (e) {
+          console.warn(`[chatmany] ${tenantId}: usage flush before the Instagram disconnect failed (${e instanceof Error ? e.message : String(e)})`);
+        }
+        await this.forgetInstagram();
+        await this.arm(tenantId, false);
+        return json({ ok: true, flushed });
       }
       case "/kick": {
         // An automation was saved or switched on: read now, not at the end of a slow interval.
@@ -154,6 +253,15 @@ export class TenantDO implements DurableObject {
           media_hot: (await this.ctx.storage.get("media_hot")) ?? null,
           meter: await readMeterState(this.ctx.storage),
           balance: await readBalanceState(this.ctx.storage),
+          tiktok: {
+            next: (await this.ctx.storage.get<number>(K_NEXT_TIKTOK)) ?? null,
+            interval: tiktokPollIntervalSeconds(this.env),
+            cooldown_until: (await this.ctx.storage.get(TT_KEYS.cooldownUntil)) ?? null,
+            cooldown_streak: (await this.ctx.storage.get(TT_KEYS.cooldownStreak)) ?? null,
+            auth_failures: (await this.ctx.storage.get(TT_KEYS.authFailures)) ?? null,
+            last_failure: (await this.ctx.storage.get(TT_KEYS.lastFailure)) ?? null,
+            watermarks: (await this.ctx.storage.get(TT_KEYS.watermarks)) ?? null,
+          },
         });
       }
       case "/status": {
@@ -178,7 +286,9 @@ export class TenantDO implements DurableObject {
     const tenantId = (await this.ctx.storage.get<string>("tenant_id")) ?? "";
     if (!tenantId) return;
     const tenant = await getTenant(this.env.DB, tenantId);
-    if (!tenant || tenant.status === "disconnected") return;
+    if (!tenant) return;
+    const tiktokAt = await this.ctx.storage.get<number>(K_NEXT_TIKTOK);
+    if (tenant.status === "disconnected" && tiktokAt === undefined) return;
 
     const t = now();
     const due = async (job: string, interval: number): Promise<boolean> => {
@@ -188,24 +298,144 @@ export class TenantDO implements DurableObject {
       return true;
     };
 
-    const parts = await this.parts(tenantId);
-    if (parts) {
-      const pollEvery = tenant.mode === "polling" ? pollIntervalSeconds(this.env) : SLOW_POLL_INTERVAL_SECONDS;
-      if (await due("poll", pollEvery)) {
-        const report = await parts.runner.runPoll();
-        // Nothing switched on: wait longer. Saving an automation kicks the object (/kick).
-        if (report.idle) await this.ctx.storage.put(K_NEXT + "poll", t + SLOW_POLL_INTERVAL_SECONDS);
+    // Instagram: exactly as before. A TikTok-only tenant (never connected to Instagram) has no
+    // Instagram job and skips this block.
+    const instagram = tenant.status !== "disconnected" && instagramKnown(tenant);
+    if (instagram) {
+      const parts = await this.parts(tenantId);
+      if (parts) {
+        const pollEvery = tenant.mode === "polling" ? pollIntervalSeconds(this.env) : SLOW_POLL_INTERVAL_SECONDS;
+        if (await due("poll", pollEvery)) {
+          const report = await parts.runner.runPoll();
+          // Nothing switched on: wait longer. Saving an automation kicks the object (/kick).
+          if (report.idle) await this.ctx.storage.put(K_NEXT + "poll", t + SLOW_POLL_INTERVAL_SECONDS);
+        }
+        if (await due("sweep", SWEEP_INTERVAL_SECONDS)) await parts.runner.runSweep();
+        if (await due("usage", USAGE_INTERVAL_SECONDS)) await parts.runner.flushUsage(true);
       }
-      if (await due("sweep", SWEEP_INTERVAL_SECONDS)) await parts.runner.runSweep();
-      if (await due("usage", USAGE_INTERVAL_SECONDS)) await parts.runner.flushUsage(true);
+      if (await due("refresh", REFRESH_INTERVAL_SECONDS)) await this.refreshToken(tenantId);
     }
-    if (await due("refresh", REFRESH_INTERVAL_SECONDS)) await this.refreshToken(tenantId);
 
-    await this.arm(tenantId);
+    // TikTok: its own next-due time, after the Instagram work. A failure here never fails the
+    // alarm (an alarm that throws is retried, and that would run the Instagram jobs again).
+    if (tiktokAt !== undefined && tiktokAt <= t) await this.tiktokJob(tenant, t);
+
+    await this.arm(tenantId, instagram);
   }
 
-  /** Re-arm for the earliest scheduled job. Cheap and idempotent. */
-  private async arm(tenantId: string): Promise<void> {
+  /** The TikTok poll as an alarm job: run it, then set its next time (or drop it). */
+  private async tiktokJob(tenant: TenantRow, t: number): Promise<void> {
+    try {
+      const report = await this.runTikTok(tenant);
+      if (report === "none") {
+        await this.forgetTikTok();
+        return;
+      }
+      if (report === "needs_reconnect" || report.stop) {
+        // Stop polling until the creator connects again (/tiktok/arm on connect).
+        await this.ctx.storage.delete(K_NEXT_TIKTOK);
+        return;
+      }
+      const every = report.idle ? SLOW_POLL_INTERVAL_SECONDS : tiktokPollIntervalSeconds(this.env);
+      await this.ctx.storage.put(K_NEXT_TIKTOK, t + every);
+    } catch (e) {
+      console.warn(`[chatmany] ${tenant.tenant_id}: TikTok poll failed (${e instanceof Error ? e.message : String(e)})`);
+      await this.ctx.storage.put(K_NEXT_TIKTOK, t + tiktokPollIntervalSeconds(this.env));
+    }
+  }
+
+  private async runTikTok(tenant: TenantRow) {
+    return await this.tiktokExclusive(async () => {
+      const tt = await this.tiktokRunner(tenant);
+      if (tt === "none" || tt === "needs_reconnect") return tt;
+      return await tt.runPoll();
+    });
+  }
+
+  /** One TikTok run at a time in this object, whatever asked for it (alarm, admin poll, refresh). */
+  private tiktokChain: Promise<unknown> = Promise.resolve();
+  private tiktokExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.tiktokChain.then(fn, fn);
+    this.tiktokChain = next.catch(() => undefined);
+    return next;
+  }
+
+  /** This tenant's TikTok runner, or why there is none. */
+  private async tiktokRunner(tenant: TenantRow): Promise<TikTokRunner | "none" | "needs_reconnect"> {
+    const tenantId = tenant.tenant_id;
+    const ttdb = new TikTokDb(this.env.DB, tenantId);
+    const account = await ttdb.getAccount();
+    if (!account) return "none";
+    if (account.status === "needs_reconnect") return "needs_reconnect";
+    const env = this.env;
+    const clientId = env.TIKTOK_CLIENT_ID;
+    const storage = this.ctx.storage;
+    return new TikTokRunner({
+      tenantId,
+      db: ttdb,
+      usage: new TenantDb(env.DB, tenantId),
+      storage,
+      accountKey: account.tiktok_user_id,
+      status: account.status,
+      tokens: {
+        read: async () => {
+          const row = await ttdb.getAccount();
+          return row ? await openTikTokTokens(env, row) : null;
+        },
+        write: async (tk) => {
+          await ttdb.saveTokens({
+            access_token_enc: await sealTikTokSecret(env, tenantId, "access", tk.accessToken),
+            refresh_token_enc: await sealTikTokSecret(env, tenantId, "refresh", tk.refreshToken),
+            access_expires_at: tk.accessExpiresAt,
+            refresh_expires_at: tk.refreshExpiresAt,
+            scope: tk.scope ?? null,
+          });
+        },
+      },
+      ...(clientId ? { refresh: (refreshToken: string) => refreshTikTokToken({ clientId, refreshToken }) } : {}),
+      client: (token) => new McpTikTokClient(token),
+      // The same publik wallet answer the Instagram side uses (balance.ts); either side's "empty"
+      // stops TikTok replies too.
+      balance: new BalanceGate({
+        publikUserId: tenant.publik_user_id,
+        storage,
+        endpoint: env.PUBLIK_API_BASE,
+        token: env.INFRA_INGEST_TOKEN,
+      }),
+      pausedForCredit: async () => tenant.status === "paused_credit" || (await storage.get<boolean>("paused_credit")) === true,
+      onStatus: async (status, reason) => {
+        await ttdb.patchAccount({ status, paused_reason: reason });
+      },
+      onProfile: async (p) => {
+        await ttdb.patchAccount({
+          ...(p.username ? { username: p.username } : {}),
+          ...(p.displayName ? { display_name: p.displayName } : {}),
+          ...(p.isBusinessAccount !== null ? { is_business_account: p.isBusinessAccount ? 1 : 0 } : {}),
+        });
+      },
+    });
+  }
+
+  /** Delete every TikTok key of this object (cursors, cooldown, schedule). */
+  private async forgetTikTok(): Promise<void> {
+    await this.ctx.storage.delete([K_NEXT_TIKTOK, ...Object.values(TT_KEYS)]);
+  }
+
+  /** Delete what the Instagram runner keeps; TikTok keys, the meter queue and the balance stay. */
+  private async forgetInstagram(): Promise<void> {
+    const keys = [...INSTAGRAM_KEYS];
+    for (const prefix of INSTAGRAM_KEY_PREFIXES) {
+      const found = await this.ctx.storage.list({ prefix });
+      keys.push(...found.keys());
+    }
+    for (let i = 0; i < keys.length; i += 128) await this.ctx.storage.delete(keys.slice(i, i + 128));
+  }
+
+  /**
+   * Re-arm for the earliest scheduled job. Cheap and idempotent. `createInstagramJobs` false (the
+   * TikTok routes, a TikTok-only tenant) keeps the Instagram jobs that exist but makes none.
+   */
+  private async arm(tenantId: string, createInstagramJobs = true): Promise<void> {
     await this.ctx.storage.put("tenant_id", tenantId);
     const t = now();
     const jobs: Array<[string, number]> = [
@@ -218,10 +448,17 @@ export class TenantDO implements DurableObject {
     for (const [job, interval] of jobs) {
       let at = await this.ctx.storage.get<number>(K_NEXT + job);
       if (at === undefined) {
+        if (!createInstagramJobs) continue;
         at = t + interval;
         await this.ctx.storage.put(K_NEXT + job, at);
       }
       earliest = Math.min(earliest, at);
+    }
+    const tiktokAt = await this.ctx.storage.get<number>(K_NEXT_TIKTOK);
+    if (tiktokAt !== undefined) earliest = Math.min(earliest, tiktokAt);
+    if (earliest === Number.MAX_SAFE_INTEGER) {
+      await this.ctx.storage.deleteAlarm();
+      return;
     }
     await this.ctx.storage.setAlarm(Math.max(t + 1, earliest) * 1000);
   }
