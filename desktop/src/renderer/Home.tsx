@@ -4,8 +4,12 @@ import { toast } from "sonner";
 import type { AppBilling, StatusAnswer } from "../shared/bridge";
 import { CONNECTED_TEXT, CONNECT_ERROR_TEXT, CONNECT_TIMEOUT_TEXT, UNAVAILABLE, type ConnectError } from "../shared/messages";
 import { OWN_APP_BODY, OWN_APP_PROMPT, OWN_APP_STEP_1, OWN_APP_STEP_2, OWN_APP_TITLE, TOKEN_SHAPE, TOKEN_SHAPE_TEXT } from "../shared/ownApp";
+import type { Platform } from "../shared/tiktok";
 import type { ConnectedStatus, StatusView } from "../shared/types";
-import { Workspace } from "./components/Workspace";
+import { PlatformSwitch, readPlatform, writePlatform } from "./components/PlatformSwitch";
+import { Workspace, type Load } from "./components/Workspace";
+import { TikTokConnectionLoader } from "./tiktok/TikTokAccount";
+import { TikTokHome } from "./tiktok/TikTokHome";
 import { Alert, AlertDescription } from "./components/ui/alert";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader } from "./components/ui/card";
@@ -45,16 +49,32 @@ function writeRefused(value: boolean): void {
 }
 
 /**
- * After sign-in, one of these screens (`data-screen`): loading, error (with
- * Try again), unavailable, connect (one button), connecting (waiting for the
- * browser), workspace. A connect that did not finish says why above the
- * screen until the next try; "connected" and "disconnected" are toasts.
+ * After sign-in: the platform switch (Instagram | TikTok, 0.1.6), then the
+ * chosen platform's page. The Instagram page is one of these screens
+ * (`data-screen`): loading, error (with Try again), unavailable, connect
+ * (one button), connecting (waiting for the browser), workspace. A connect
+ * that did not finish says why above the screen until the next try;
+ * "connected" and "disconnected" are toasts. The TikTok page
+ * (tiktok/TikTokHome.tsx, `data-tiktok-screen`) is drawn the first time
+ * TikTok is chosen; after that both stay in the page and the switch hides
+ * one, so a wait or an open builder survives a look at the other side.
  */
 export function Home() {
   const [state, setState] = useState<PageState>({ kind: "loading" });
   const [connect, setConnect] = useState<ConnectPhase>({ phase: "idle" });
   const [problem, setProblem] = useState("");
   const [refused, setRefused] = useState(readRefused);
+  const [platform, setPlatform] = useState<Platform>(readPlatform);
+  const [tiktokOpened, setTiktokOpened] = useState(platform === "tiktok");
+  /** Counts TikTok connects and disconnects, so the TikTok card on Instagram's Account tab asks again. */
+  const [tiktokRevision, setTiktokRevision] = useState(0);
+
+  const choose = useCallback((next: Platform) => {
+    setPlatform(next);
+    writePlatform(next);
+    if (next === "tiktok") setTiktokOpened(true);
+  }, []);
+  const tiktokChanged = useCallback(() => setTiktokRevision((n) => n + 1), []);
 
   const load = useCallback(async () => {
     setState({ kind: "loading" });
@@ -146,6 +166,7 @@ export function Home() {
           onReconnect={() => void startConnect()}
           reconnecting={connect.phase === "starting"}
           onDisconnected={() => void disconnected()}
+          accountExtra={<TikTokConnectionLoader revision={tiktokRevision} onOpenTikTok={() => choose("tiktok")} onChanged={tiktokChanged} />}
         />
       );
     } else {
@@ -161,17 +182,35 @@ export function Home() {
     }
   }
 
+  const instagram: Load<StatusView> = state.kind === "ready" ? { state: "ready", data: state.status } : state.kind === "loading" ? { state: "loading" } : { state: "error", message: state.kind === "error" ? state.message : "chatmany is not available yet." };
+
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-5 sm:px-6" data-screen={screen}>
-      {problem ? (
-        <Narrow wide={screen === "workspace"}>
-          <Alert variant="destructive" data-connect-problem>
-            <CircleAlert aria-hidden />
-            <AlertDescription>{problem}</AlertDescription>
-          </Alert>
-        </Narrow>
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-5 sm:px-6" data-screen={screen} data-platform={platform}>
+      <div className="flex justify-center">
+        <PlatformSwitch value={platform} onChange={choose} />
+      </div>
+      <div hidden={platform !== "instagram"} className="flex flex-1 flex-col gap-4" data-platform-view="instagram">
+        {problem ? (
+          <Narrow wide={screen === "workspace"}>
+            <Alert variant="destructive" data-connect-problem>
+              <CircleAlert aria-hidden />
+              <AlertDescription>{problem}</AlertDescription>
+            </Alert>
+          </Narrow>
+        ) : null}
+        {body}
+      </div>
+      {tiktokOpened ? (
+        <div hidden={platform !== "tiktok"} className="flex flex-1 flex-col" data-platform-view="tiktok">
+          <TikTokHome
+            billing={state.kind === "ready" ? state.billing : null}
+            instagram={instagram}
+            onShowInstagram={() => choose("instagram")}
+            onInstagramDisconnected={() => void disconnected()}
+            onChanged={tiktokChanged}
+          />
+        </div>
       ) : null}
-      {body}
     </main>
   );
 }

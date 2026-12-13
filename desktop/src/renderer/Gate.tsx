@@ -2,6 +2,7 @@ import { ExternalLink as ExternalIcon, Loader2, RotateCw } from "lucide-react";
 import { useState } from "react";
 import type { GateView } from "../shared/bridge";
 import { OFFLINE_TEXT } from "../shared/messages";
+import { APP_LINE } from "../shared/tiktok";
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardHeader } from "./components/ui/card";
 import { BusyLabel, bridge } from "./ui";
@@ -34,6 +35,9 @@ export function Gate({ view }: { view: Exclude<GateView, { screen: "signed_in" }
           <h1 id="gate-title" className="text-lg font-semibold">
             Sign in with publik
           </h1>
+          <p className="text-muted-foreground" data-gate-line>
+            {APP_LINE}
+          </p>
         </CardHeader>
         <CardContent className="grid gap-4 px-6 text-center">
           {view.screen === "starting" ? (
