@@ -15,10 +15,35 @@ import { InstagramApiError, InstagramClient } from "../api/client";
 import { buildAuthorizeUrl, exchangeCodeForShortLivedToken, exchangeForLongLivedToken } from "../auth/oauth";
 import { validateCampaign } from "../config";
 import { TenantDb, now } from "../tenant/db";
-import { getTenant, getTenantByIgUser, patchTenant, publicView, saveTenantToken, tenantAccessToken } from "../tenant/registry";
+import { getTenant, getTenantByIgUser, patchTenant, saveTenantToken, tenantAccessToken, tenantView } from "../tenant/registry";
 import type { TenantRow } from "../tenant/registry";
 import type { HostedEnv } from "../types";
 import { json } from "./http";
+import {
+  isTikTokCampaign,
+  saveTikTokCampaign,
+  tiktokCampaignAction,
+  tiktokCampaignList,
+  tiktokContacts,
+  tiktokContactsCsv,
+  tiktokDashboard,
+  tiktokMediaResponse,
+  tiktokStatusResponse,
+  wantsTikTok,
+} from "./hostedTikTok";
+
+/**
+ * Answers to a write on a TikTok automation. The caller (hosted.ts) kicks the TikTok poll for
+ * these instead of the Instagram one, so saving a TikTok automation never moves the Instagram poll.
+ */
+const tiktokWrites = new WeakSet<Response>();
+export function isTikTokWrite(res: Response): boolean {
+  return tiktokWrites.has(res);
+}
+function tiktokWrite(res: Response): Response {
+  tiktokWrites.add(res);
+  return res;
+}
 
 /** The shared publik Meta app (Instagram app id + secret). Absent on a path-L-only deployment. */
 function sharedApp(env: HostedEnv): { appId: string; appSecret: string } | null {
@@ -115,7 +140,7 @@ export async function tenantOAuth(
     paused_reason: null,
   });
   const fresh = await getTenant(env.DB, tenant.tenant_id);
-  return { response: json({ ok: true, tenant: publicView(fresh ?? tenant) }), connected: true };
+  return { response: json({ ok: true, tenant: await tenantView(env.DB, fresh ?? tenant) }), connected: true };
 }
 
 /** What a long-lived Instagram token looks like: letters, digits and a few marks, no spaces. */
@@ -194,7 +219,7 @@ export async function tenantToken(
     paused_reason: null,
   });
   const fresh = await getTenant(env.DB, tenant.tenant_id);
-  return { response: json({ ok: true, tenant: publicView(fresh ?? tenant) }), connected: true };
+  return { response: json({ ok: true, tenant: await tenantView(env.DB, fresh ?? tenant) }), connected: true };
 }
 
 /** Instagram's answer to a pasted token, in words publik can show. The token is never echoed. */
@@ -246,21 +271,35 @@ export async function tenantApi(
 
   if (subpath === "/status" && method === "GET") return await statusResponse(env, tenant);
   if (subpath === "/media" && method === "GET") return await mediaResponse(env, tenant);
+  if (subpath === "/tiktok/status" && method === "GET") return await tiktokStatusResponse(env, tenant);
+  if (subpath === "/tiktok/media" && method === "GET") return await tiktokMediaResponse(env, tenant);
 
+  // Rule for old clients: without `platform` (or a TikTok campaign_id) everything below is the
+  // Instagram answer of before; TikTok appears only when the request asks for it.
   if (subpath === "/campaigns" && method === "GET") {
+    if (url.searchParams.get("platform") === "tiktok") return await tiktokCampaignList(env, tenant, url);
     const archived = url.searchParams.get("archived") === "1";
     const items = await db.getAllCampaigns({ archived });
     return json({
-      campaigns: items.map((i) => ({ ...i.campaign, active: i.active, archived: i.archived, updated_at: i.updated_at })),
+      campaigns: items.map((i) => ({ ...i.campaign, platform: "instagram", active: i.active, archived: i.archived, updated_at: i.updated_at })),
     });
   }
   if (subpath === "/campaigns" && method === "POST") {
     const payload = (await safeJson(req)) as { campaign?: unknown; active?: boolean };
+    const platform = payload.campaign && typeof payload.campaign === "object" ? (payload.campaign as { platform?: unknown }).platform : undefined;
+    if (platform === "tiktok") return tiktokWrite(await saveTikTokCampaign(env, tenant, payload.campaign, payload.active));
+    if (platform !== undefined && platform !== null && platform !== "instagram") {
+      return json({ error: 'campaign.platform must be "instagram" or "tiktok"' }, 400);
+    }
     let campaign;
     try {
       campaign = validateCampaign(payload.campaign);
     } catch (e) {
       return json({ error: e instanceof Error ? e.message : String(e) }, 400);
+    }
+    // One id, one platform: an Instagram campaign never overwrites a TikTok automation.
+    if (await isTikTokCampaign(env, tenant.tenant_id, campaign.campaign_id)) {
+      return json({ error: "campaign_id is already used by a TikTok automation" }, 400);
     }
     // A new automation answers comments from now on. Without this, switching one on sent a DM to
     // every person who commented the keyword in the last 7 days, which the creator did not ask
@@ -276,24 +315,31 @@ export async function tenantApi(
   if (subpath === "/campaigns/status" && method === "POST") {
     const body = (await safeJson(req)) as { campaign_id?: string; active?: boolean };
     if (!body.campaign_id) return json({ error: "campaign_id required" }, 400);
+    if (await isTikTokCampaign(env, tenant.tenant_id, body.campaign_id)) return tiktokWrite(await tiktokCampaignAction(env, tenant, "status", body));
     await db.setCampaignActive(body.campaign_id, Boolean(body.active));
     return json({ ok: true });
   }
   if (subpath === "/campaigns/archive" && method === "POST") {
     const body = (await safeJson(req)) as { campaign_id?: string; archived?: boolean };
     if (!body.campaign_id) return json({ error: "campaign_id required" }, 400);
+    if (await isTikTokCampaign(env, tenant.tenant_id, body.campaign_id)) return tiktokWrite(await tiktokCampaignAction(env, tenant, "archive", body));
     await db.setCampaignArchived(body.campaign_id, Boolean(body.archived));
     return json({ ok: true });
   }
   if (subpath === "/campaigns/delete" && method === "POST") {
     const body = (await safeJson(req)) as { campaign_id?: string };
     if (!body.campaign_id) return json({ error: "campaign_id required" }, 400);
+    if (await isTikTokCampaign(env, tenant.tenant_id, body.campaign_id)) return tiktokWrite(await tiktokCampaignAction(env, tenant, "delete", body));
     await db.deleteCampaign(body.campaign_id);
     return json({ ok: true });
   }
 
-  if (subpath === "/dashboard" && method === "GET") return await dashboard(db, url);
+  if (subpath === "/dashboard" && method === "GET") {
+    if (await wantsTikTok(env, tenant.tenant_id, url)) return await tiktokDashboard(env, tenant, url);
+    return await dashboard(db, url);
+  }
   if (subpath === "/contacts" && method === "GET") {
+    if (await wantsTikTok(env, tenant.tenant_id, url)) return await tiktokContacts(env, tenant, url);
     const rows = await db.listConversations(url.searchParams.get("campaign_id"));
     return json({
       contacts: rows.map((r) => ({
@@ -309,6 +355,7 @@ export async function tenantApi(
     });
   }
   if (subpath === "/contacts/export" && method === "GET") {
+    if (await wantsTikTok(env, tenant.tenant_id, url)) return await tiktokContactsCsv(env, tenant, url);
     const rows = await db.listConversations(url.searchParams.get("campaign_id"));
     const header = ["username", "igsid", "campaign_id", "status", "followed", "email", "updated_at"];
     const lines = [header.join(",")];

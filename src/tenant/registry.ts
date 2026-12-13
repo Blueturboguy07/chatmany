@@ -31,6 +31,8 @@ export interface TenantRow {
   paused_reason: string | null;
   created_at: number;
   updated_at: number;
+  /** Not a column: set by withTikTokFlag for the tenant view. */
+  tiktok_connected?: boolean;
 }
 
 /** What the publik dashboard may see. No ciphertext, no token, no app secret. */
@@ -47,6 +49,8 @@ export interface TenantPublicView {
   webhook_verified: boolean;
   token_expires_at: number | null;
   created_at: number;
+  /** True when the tenant has a TikTok account (publik picks the Instagram-only disconnect by it). */
+  tiktok_connected: boolean;
 }
 
 export function publicView(t: TenantRow): TenantPublicView {
@@ -62,7 +66,38 @@ export function publicView(t: TenantRow): TenantPublicView {
     webhook_verified: t.webhook_verified_at != null,
     token_expires_at: t.meta_token_expires_at,
     created_at: t.created_at,
+    tiktok_connected: t.tiktok_connected === true,
   };
+}
+
+/**
+ * Set `tiktok_connected` on tenant rows for the tenant view: ONE indexed read for the whole list
+ * (tiktok_accounts primary key). Kept apart from getTenant so no Instagram path depends on the
+ * TikTok table: before migration 0008 is applied this answers false and nothing else changes.
+ */
+export async function withTikTokFlag<T extends TenantRow | null>(db: D1Database, rows: T[]): Promise<T[]> {
+  const ids = rows.filter((r): r is NonNullable<T> => r !== null).map((r) => r.tenant_id);
+  const held = new Set<string>();
+  try {
+    for (let i = 0; i < ids.length; i += 90) {
+      const chunk = ids.slice(i, i + 90);
+      const res = await db
+        .prepare(`SELECT tenant_id FROM tiktok_accounts WHERE tenant_id IN (${chunk.map(() => "?").join(",")})`)
+        .bind(...chunk)
+        .all<{ tenant_id: string }>();
+      for (const r of res.results ?? []) held.add(r.tenant_id);
+    }
+  } catch (e) {
+    console.warn(`[chatmany] tiktok_connected unknown (${e instanceof Error ? e.message : String(e)})`);
+  }
+  for (const r of rows) if (r) r.tiktok_connected = held.has(r.tenant_id);
+  return rows;
+}
+
+/** One tenant's view with its TikTok flag. */
+export async function tenantView(db: D1Database, t: TenantRow): Promise<TenantPublicView> {
+  const [row] = await withTikTokFlag(db, [t]);
+  return publicView(row!);
 }
 
 export interface CreateTenantInput {

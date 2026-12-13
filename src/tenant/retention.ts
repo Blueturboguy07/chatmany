@@ -11,6 +11,10 @@
 //   send_claims         created_at   the once-only send keys
 //   metered_events      created_at   the once-only billing keys (a comment or message id)
 //   conversations       updated_at   the people list: Instagram-scoped id, username, email if given
+//   tiktok_events       created_at   TikTok: matched comments and replies (schema 0008)
+//   tiktok_comments     created_at   TikTok: which comment was handled
+//   tiktok_people       updated_at   TikTok: who was answered (TikTok user id, username)
+//   tiktok_oauth_states expires_at   TikTok: sign-ins nobody finished (15 minutes)
 //
 // What stays: automations (the creator deletes those), the tenant row (disconnect deletes it),
 // the per-tenant cursors in `kv`, and `usage_monthly` (counts only, part of the billing history).
@@ -23,6 +27,8 @@
 //
 // Deletes run in batches by rowid so one run never holds D1 for long, and a very large backlog
 // drains over a few days instead of timing out.
+
+import { purgeExpiredTikTokStates } from "./tiktokDb";
 
 export const RETENTION_DAYS = 90;
 export const RETENTION_SECONDS = RETENTION_DAYS * 86400;
@@ -37,6 +43,18 @@ export const RETAINED_TABLES: ReadonlyArray<readonly [string, string]> = [
   ["conversations", "updated_at"],
 ];
 
+/**
+ * The TikTok per-exchange rows (schema 0008), under the same 90-day rule. A TikTok comment older
+ * than 30 days is never read again (tiktokRunner.ts actionableSeconds), and each video's watermark
+ * keeps older comments out, so deleting a handled-comment row or a claim cannot bring a second
+ * reply. Kept apart from RETAINED_TABLES so that list (and its test) stays the Instagram one.
+ */
+export const TIKTOK_RETAINED_TABLES: ReadonlyArray<readonly [string, string]> = [
+  ["tiktok_events", "created_at"],
+  ["tiktok_comments", "created_at"],
+  ["tiktok_people", "updated_at"],
+];
+
 export interface PurgeOptions {
   /** Rows per DELETE. */
   batch?: number;
@@ -44,13 +62,33 @@ export interface PurgeOptions {
   maxBatches?: number;
 }
 
-/** Delete every retained row older than 90 days. Returns rows deleted per table. */
+/**
+ * Delete every retained row older than 90 days (Instagram, then TikTok), and the TikTok sign-in
+ * rows nobody used (15 minutes). Returns rows deleted per table.
+ */
 export async function purgeExpired(db: D1Database, nowSeconds: number, opts: PurgeOptions = {}): Promise<Record<string, number>> {
+  const deleted = await purgeTables(db, RETAINED_TABLES, nowSeconds, opts);
+  // TikTok: never allowed to stop the Instagram purge above (a database without 0008).
+  try {
+    Object.assign(deleted, await purgeTables(db, TIKTOK_RETAINED_TABLES, nowSeconds, opts));
+    deleted.tiktok_oauth_states = await purgeExpiredTikTokStates(db, nowSeconds);
+  } catch (e) {
+    console.warn(`[chatmany] retention: TikTok tables skipped (${e instanceof Error ? e.message : String(e)})`);
+  }
+  return deleted;
+}
+
+async function purgeTables(
+  db: D1Database,
+  tables: ReadonlyArray<readonly [string, string]>,
+  nowSeconds: number,
+  opts: PurgeOptions,
+): Promise<Record<string, number>> {
   const batch = opts.batch ?? 5000;
   const maxBatches = opts.maxBatches ?? 20;
   const cutoff = nowSeconds - RETENTION_SECONDS;
   const deleted: Record<string, number> = {};
-  for (const [table, column] of RETAINED_TABLES) {
+  for (const [table, column] of tables) {
     deleted[table] = 0;
     for (let i = 0; i < maxBatches; i++) {
       const res = await db
@@ -96,6 +134,10 @@ export async function storageReport(db: D1Database): Promise<StorageReport> {
   for (const [table] of RETAINED_TABLES) {
     const r = await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>();
     rows[table] = Number(r?.n ?? 0);
+  }
+  for (const [table] of TIKTOK_RETAINED_TABLES) {
+    const r = await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>().catch(() => null);
+    if (r) rows[table] = Number(r.n ?? 0);
   }
   const big = await db
     .prepare(

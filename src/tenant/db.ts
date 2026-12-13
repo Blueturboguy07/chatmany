@@ -80,6 +80,15 @@ export class TenantDb {
     }
   }
 
+  /** True when this tenant has an Instagram campaign with this id (valid or not). */
+  async hasCampaign(campaignId: string): Promise<boolean> {
+    const row = await this.db
+      .prepare("SELECT 1 AS x FROM campaigns WHERE tenant_id = ? AND campaign_id = ?")
+      .bind(this.tenantId, campaignId)
+      .first();
+    return row !== null;
+  }
+
   async getAllCampaigns(opts: { archived?: boolean } = {}): Promise<CampaignListItem[]> {
     const where = opts.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL";
     const rows = await this.db
@@ -517,6 +526,22 @@ export class TenantDb {
       out[t] = rows.results ?? [];
     }
     return out;
+  }
+
+  /**
+   * Erase the Instagram side only (the Instagram-only disconnect of a tenant that keeps TikTok):
+   * every Instagram campaign, person, handled comment, public action, event, metering key and
+   * runtime value, and every send claim that is not a TikTok one ("tt:" keys). TikTok rows live in
+   * their own tables and stay; `usage_monthly` (counts only, the billing history) stays.
+   */
+  async eraseInstagram(): Promise<void> {
+    const tables = ["campaigns", "conversations", "processed_comments", "comment_actions", "events", "metered_events", "kv"];
+    await this.db.batch([
+      ...tables.map((t) => this.db.prepare(`DELETE FROM ${t} WHERE tenant_id = ?`).bind(this.tenantId)),
+      this.db
+        .prepare("DELETE FROM send_claims WHERE tenant_id = ? AND NOT (key >= ? AND key < ?)")
+        .bind(this.tenantId, "tt:", "tt:\uffff"),
+    ]);
   }
 
   /** Erase everything this tenant owns (Meta's data-deletion callback). */

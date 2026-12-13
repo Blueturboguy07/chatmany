@@ -160,9 +160,19 @@ export class TenantDO implements DurableObject {
         await this.arm(tenantId, false);
         return json({ ok: true });
       }
+      case "/tiktok/connected": {
+        // A (re)connect: a fresh token, so the old auth-failure count and forced refresh go.
+        await this.tiktokExclusive(async () => {
+          await this.ctx.storage.delete([TT_KEYS.authFailures, TT_KEYS.forceRefresh]);
+          await this.ctx.storage.put(K_NEXT_TIKTOK, now());
+        });
+        await this.arm(tenantId, false);
+        return json({ ok: true });
+      }
       case "/tiktok/forget": {
-        // TikTok disconnected: forget its cursors, cooldown and schedule. Instagram is untouched.
-        await this.forgetTikTok();
+        // TikTok disconnected: wait for a run in progress, then forget its cursors, cooldown and
+        // schedule. Instagram is untouched.
+        await this.tiktokExclusive(() => this.forgetTikTok());
         await this.arm(tenantId, false);
         return json({ ok: true });
       }

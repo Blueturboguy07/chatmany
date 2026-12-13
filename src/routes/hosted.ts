@@ -26,11 +26,15 @@ import {
   saveTenantAppSecret,
   saveTenantToken,
   tenantAppSecret,
+  tenantView,
+  withTikTokFlag,
 } from "../tenant/registry";
 import type { TenantRow } from "../tenant/registry";
-import { isTenantApiWrite, tenantApi, tenantAuthorizeUrl, tenantOAuth, tenantToken } from "./hostedApi";
+import { isTenantApiWrite, isTikTokWrite, tenantApi, tenantAuthorizeUrl, tenantOAuth, tenantToken } from "./hostedApi";
+import { eraseTikTok, tiktokAuthorizeUrl, tiktokOAuth } from "./hostedTikTok";
 import { json } from "./http";
 import { storageReport } from "../tenant/retention";
+import { TikTokDb, countTikTokTenantsForTick, listTikTokTenantsForTick } from "../tenant/tiktokDb";
 
 /**
  * Route a request if it belongs to the hosted surface; return null to let the self-host router
@@ -216,7 +220,7 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
       if (body.meta_app_kind === "publik" && body.publik_user_id) {
         const mine = (await listTenantsByPublikUser(env.DB, body.publik_user_id)).filter((t) => t.meta_app_kind === "publik");
         const first = mine[mine.length - 1];
-        if (first) return json({ tenant: publicView(first), existing: true });
+        if (first) return json({ tenant: await tenantView(env.DB, first), existing: true });
       }
       const { tenant, webhook_verify_token } = await createTenant(env, {
         publik_user_id: body.publik_user_id ?? null,
@@ -246,7 +250,7 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
         : igUserId
           ? await listTenantsByInstagramUser(env.DB, igUserId)
           : await listTenants(env.DB);
-      return json({ tenants: rows.map(publicView) });
+      return json({ tenants: (await withTikTokFlag(env.DB, rows)).map(publicView) });
     }
     return json({ error: "method not allowed" }, 405);
   }
@@ -257,7 +261,7 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
     const tenant = await getTenant(env.DB, tenantId);
     if (!tenant) return json({ error: "unknown tenant" }, 404);
 
-    if (!action && method === "GET") return json({ tenant: publicView(tenant) });
+    if (!action && method === "GET") return json({ tenant: await tenantView(env.DB, tenant) });
 
     if (!action && method === "DELETE") {
       // Disconnect and Meta's data-deletion path. First the tenant's object reports its last usage
@@ -266,9 +270,67 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
       await callTenant(env, tenantId, "/retire", {}).catch((e: unknown) => {
         console.warn(`[chatmany] ${tenantId}: retire failed before erase (${e instanceof Error ? e.message : String(e)})`);
       });
+      // TikTok too: revoke at TikTok (best effort), then its rows. A database without migration
+      // 0008 has no TikTok rows, and that must not stop the Instagram erase.
+      await eraseTikTok(env, tenantId).catch((e: unknown) => {
+        if (!/no such table/i.test(e instanceof Error ? e.message : String(e))) throw e;
+      });
       await new TenantDb(env.DB, tenantId).eraseAll();
       await deleteTenant(env.DB, tenantId);
       return json({ ok: true, deleted: tenantId });
+    }
+
+    // ---- TikTok (contract 3.1): connect, disconnect. Instagram is untouched by all three. ----
+    if (action === "tiktok") {
+      const sub = parts[4];
+      if (sub === "authorize-url" && parts.length === 5 && method === "GET") return await tiktokAuthorizeUrl(env, tenant, url);
+      if (sub === "oauth" && parts.length === 5 && method === "POST") {
+        const { response, connected } = await tiktokOAuth(env, tenant, req);
+        // Start the TikTok poll now; the cron restarts it within a minute if this call fails.
+        if (connected) {
+          await callTenant(env, tenantId, "/tiktok/connected", {}).catch((e: unknown) => {
+            console.warn(`[chatmany] ${tenantId}: TikTok arm failed (${e instanceof Error ? e.message : String(e)})`);
+          });
+        }
+        return response;
+      }
+      if (parts.length === 4 && method === "DELETE") {
+        // Stop the poll first (it waits for a run in progress), then revoke and erase.
+        await callTenant(env, tenantId, "/tiktok/forget", {}).catch((e: unknown) => {
+          console.warn(`[chatmany] ${tenantId}: TikTok forget failed (${e instanceof Error ? e.message : String(e)})`);
+        });
+        const deleted = await eraseTikTok(env, tenantId);
+        return json({ ok: true, deleted });
+      }
+      return json({ error: "not found" }, 404);
+    }
+
+    // The Instagram-only disconnect of a tenant that keeps TikTok (publik calls it only then). The
+    // full DELETE above stays the path for everyone else. No call is made to Meta.
+    if (action === "instagram" && parts.length === 4 && method === "DELETE") {
+      const existed = tenant.meta_token_encrypted !== null || tenant.ig_user_id !== null;
+      // The object reports the Instagram usage still pending, then forgets only the Instagram
+      // runner's state. It is not retired: the TikTok poll keeps its alarm.
+      await callTenant(env, tenantId, "/instagram/forget", {}).catch((e: unknown) => {
+        console.warn(`[chatmany] ${tenantId}: Instagram forget failed before erase (${e instanceof Error ? e.message : String(e)})`);
+      });
+      await new TenantDb(env.DB, tenantId).eraseInstagram();
+      await patchTenant(env.DB, tenantId, {
+        ig_user_id: null,
+        ig_scoped_user_id: null,
+        username: null,
+        account_type: null,
+        meta_app_id: null,
+        meta_app_secret_enc: null,
+        meta_token_encrypted: null,
+        meta_token_expires_at: null,
+        token_refreshed_at: null,
+        webhook_verified_at: null,
+        mode: "polling",
+        status: "connecting",
+        paused_reason: null,
+      });
+      return json({ ok: true, deleted: existed });
     }
 
     // ---- path T: connect through the shared publik Meta app, then the creator-facing API ----
@@ -299,8 +361,12 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
     if (action === "api") {
       const subpath = "/" + parts.slice(4).join("/");
       const res = await tenantApi(env, tenant, subpath, req, url);
-      // A saved or resumed automation must not wait for the next cron minute to be noticed.
-      if (res.ok && isTenantApiWrite(subpath, method)) ctx.waitUntil(callTenant(env, tenantId, "/kick", {}).catch(() => undefined));
+      // A saved or resumed automation must not wait for the next cron minute to be noticed. A
+      // TikTok automation kicks the TikTok poll only, so the Instagram poll keeps its own time.
+      if (res.ok && isTenantApiWrite(subpath, method)) {
+        const path = isTikTokWrite(res) ? "/tiktok/kick" : "/kick";
+        ctx.waitUntil(callTenant(env, tenantId, path, {}).catch(() => undefined));
+      }
       return res;
     }
 
@@ -330,7 +396,7 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
       // Deliveries do not start until the app subscribes; this call is what turns them on.
       const sub = await callTenant(env, tenantId, "/subscribe", {});
       await callTenant(env, tenantId, "/arm", {});
-      return json({ ok: true, subscribed: sub.ok, tenant: publicView((await getTenant(env.DB, tenantId))!) });
+      return json({ ok: true, subscribed: sub.ok, tenant: await tenantView(env.DB, (await getTenant(env.DB, tenantId))!) });
     }
 
     if (action === "poll" && method === "POST") return await proxy(env, tenantId, "/poll");
@@ -342,7 +408,7 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
       return json({ tenant_id: tenantId, month: await new TenantDb(env.DB, tenantId).usageForMonth() });
     }
     if (action === "export" && method === "GET") {
-      return json(await new TenantDb(env.DB, tenantId).exportAll());
+      return json({ ...(await new TenantDb(env.DB, tenantId).exportAll()), ...(await new TikTokDb(env.DB, tenantId).exportAll()) });
     }
     if (action === "pause" && method === "POST") {
       await patchTenant(env.DB, tenantId, { status: "paused_meta", paused_reason: "paused by publik" });
@@ -418,11 +484,45 @@ export async function fanOutTick(env: Env): Promise<void> {
       }
     });
   }
+  // Then the TikTok tenants the pass above does not reach (a TikTok-only tenant is `connecting`).
+  await fanOutTikTok(hosted);
 }
 
 /** Tenants restarted per cron minute, and how many calls run at once. */
 export const FAN_OUT_PAGE = 800;
 export const FAN_OUT_PARALLEL = 20;
+/** TikTok tenants the Instagram pass does not cover, restarted per minute (800 + 100 < 1,000 calls). */
+export const TIKTOK_FAN_OUT_PAGE = 100;
+
+/**
+ * The TikTok pass of the cron: restart the TikTok poll of tenants the Instagram pass above does
+ * not reach, above all a tenant whose Instagram side was never connected (status `connecting`).
+ * Separate from the Instagram pass, which is unchanged. It never throws: a database without
+ * migration 0008 just has no TikTok tenants.
+ */
+export async function fanOutTikTok(env: HostedEnv): Promise<number> {
+  let tenants: Array<{ tenant_id: string }>;
+  try {
+    const total = await countTikTokTenantsForTick(env.DB);
+    if (total === 0) return 0;
+    const pages = Math.max(1, Math.ceil(total / TIKTOK_FAN_OUT_PAGE));
+    const page = Math.floor(Date.now() / 60_000) % pages;
+    tenants = await listTikTokTenantsForTick(env.DB, TIKTOK_FAN_OUT_PAGE, page * TIKTOK_FAN_OUT_PAGE);
+  } catch (e) {
+    console.warn(`[chatmany] TikTok fan-out skipped (${e instanceof Error ? e.message : String(e)})`);
+    return 0;
+  }
+  for (let i = 0; i < tenants.length; i += FAN_OUT_PARALLEL) {
+    const chunk = tenants.slice(i, i + FAN_OUT_PARALLEL);
+    const done = await Promise.allSettled(chunk.map((t) => callTenant(env, t.tenant_id, "/tiktok/arm", {})));
+    done.forEach((d, j) => {
+      if (d.status === "rejected") {
+        console.warn(`[chatmany] TikTok arm failed for ${chunk[j]!.tenant_id}: ${d.reason instanceof Error ? d.reason.message : String(d.reason)}`);
+      }
+    });
+  }
+  return tenants.length;
+}
 
 /** Path T (one publik app, all creators): route an entry to its tenant by IG user id. */
 export async function tenantForEntry(env: HostedEnv, entryId: string): Promise<TenantRow | null> {
