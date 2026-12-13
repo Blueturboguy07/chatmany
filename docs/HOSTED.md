@@ -183,6 +183,27 @@ All under `Authorization: Bearer <INFRA_ADMIN_TOKEN>`, constant-time compared.
 | `GET /hosted/tenants/{id}/{status,usage,export}` | object state, this month's metered units, full data export |
 | `GET /hosted/tenants/{id}/meter` | the object's build marker, meter queue and pending counts, the last usage report (time, HTTP status, outcome, error text), the one-time upgrade result, and the last balance answer. Secret-free. `wrangler tail` shows nothing from a Durable Object, so this is how to see its live state |
 
+### TikTok (schema 0008)
+
+A TikTok automation answers a matching comment on a chosen video with ONE public reply (TikTok
+gives apps no direct messages). Transport: the TikTok Social MCP server; all tool names, arguments
+and answer parsing are in `src/api/tiktokMcp.ts`, OAuth (public client, PKCE) in
+`src/auth/tiktokOauth.ts`, the rows in `src/tenant/tiktokDb.ts`, the rules in
+`src/tenant/tiktokRunner.ts`. The Instagram tables, status and runner are not touched.
+
+| route | does |
+|---|---|
+| `GET /hosted/tenants/{id}/tiktok/authorize-url?redirect_uri=&state=` | consent URL; the PKCE verifier stays here (encrypted, 15 minutes, single use) |
+| `POST /hosted/tenants/{id}/tiktok/oauth` `{code, redirect_uri, state}` | exchange, read the profile, store both tokens encrypted, start the TikTok poll |
+| `DELETE /hosted/tenants/{id}/tiktok` | revoke at TikTok (best effort), erase the TikTok rows; Instagram stays |
+| `DELETE /hosted/tenants/{id}/instagram` | erase the Instagram side only (tenant back to `connecting`); TikTok keeps running |
+| `/api/tiktok/{status,media}`, `platform=tiktok` on `campaigns`, `dashboard`, `contacts` | the TikTok side of the tenant API; without `platform` every answer is the Instagram one |
+
+The tenant view carries `tiktok_connected`. The cron restarts TikTok tenants the Instagram pass
+does not reach (a TikTok-only tenant is `connecting`) with `/tiktok/arm`. TikTok polls and replies
+are counted in `usage_monthly` (`chatmany.tiktok.poll`, `chatmany.tiktok.reply`) and never
+reported to publik.
+
 `POST /me/subscribed_apps?subscribed_fields=comments,messages` is what actually turns deliveries
 on. **No call to it existed anywhere in this repo** — which is why the deployed Worker still
 reports `mode: polling`. A tenant stays on polling until its first *signed* delivery arrives, so
@@ -198,6 +219,12 @@ migration (already in the file, commented where it is publik-only).
 Secrets (`wrangler secret put`): `TOKEN_KEK` (≥ 32 random characters), `INFRA_INGEST_TOKEN`,
 `INFRA_ADMIN_TOKEN`, optionally `TOKEN_KEK_PREVIOUS` during a rotation. A self-hoster needs none
 of them.
+
+TikTok (plain vars, no secret): `TIKTOK_CLIENT_ID` (the public client id of the `chatmany` client
+on the MCP server; unset = the TikTok routes answer 503 `tiktok_not_configured` and no TikTok
+token is refreshed) and `HOSTED_TIKTOK_POLL_INTERVAL_SECONDS` (default 30, floor 10). Apply
+migration `0008_tiktok.sql` before the code that uses it; the Instagram paths tolerate a missing
+0008 (no TikTok rows), the TikTok routes do not.
 
 ---
 
