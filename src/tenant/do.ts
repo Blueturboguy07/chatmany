@@ -91,6 +91,7 @@ const INSTAGRAM_KEYS = [
   "graph_usage",
   "last_send_failure",
   "msg_poll_cursor",
+  "token_rejected_at",
   K_NEXT + "poll",
   K_NEXT + "sweep",
   K_NEXT + "usage",
@@ -324,7 +325,8 @@ export class TenantDO implements DurableObject {
         if (await due("poll", pollEvery)) {
           const report = await parts.runner.runPoll();
           // Nothing switched on: wait longer. Saving an automation kicks the object (/kick).
-          if (report.idle) await this.ctx.storage.put(K_NEXT + "poll", t + SLOW_POLL_INTERVAL_SECONDS);
+          // A refused token: also wait longer, every read fails until the creator connects again.
+          if (report.idle || report.tokenRejected) await this.ctx.storage.put(K_NEXT + "poll", t + SLOW_POLL_INTERVAL_SECONDS);
         }
         if (await due("sweep", SWEEP_INTERVAL_SECONDS)) await parts.runner.runSweep();
         if (await due("usage", USAGE_INTERVAL_SECONDS)) await parts.runner.flushUsage(true);

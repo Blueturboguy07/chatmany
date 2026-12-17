@@ -16,6 +16,7 @@ import { buildAuthorizeUrl, exchangeCodeForShortLivedToken, exchangeForLongLived
 import { validateCampaign } from "../config";
 import { TenantDb, now } from "../tenant/db";
 import { getTenant, getTenantByIgUser, patchTenant, saveTenantToken, tenantAccessToken, tenantView } from "../tenant/registry";
+import { TOKEN_REJECTED_REASON } from "../tenant/runner";
 import type { TenantRow } from "../tenant/registry";
 import type { HostedEnv } from "../types";
 import { json } from "./http";
@@ -398,13 +399,17 @@ async function statusResponse(env: HostedEnv, tenant: TenantRow): Promise<Respon
   let picture: string | null = null;
   let username = tenant.username;
   let accountType = tenant.account_type;
+  // Instagram can end a token long before its date (password change, removed app, security
+  // reset). The poller marks that on the tenant row; the live read below sees it at once.
+  let rejected = tenant.status === "paused_meta" && tenant.paused_reason === TOKEN_REJECTED_REASON;
   try {
     const me = await client.getMe();
     picture = me.profile_picture_url ?? null;
     username = me.username ?? username;
     accountType = me.account_type ?? accountType;
-  } catch {
+  } catch (e) {
     // keep the stored values
+    if (e instanceof InstagramApiError && e.isTokenRejected) rejected = true;
   }
   return json({
     connected: true,
@@ -414,7 +419,7 @@ async function statusResponse(env: HostedEnv, tenant: TenantRow): Promise<Respon
     ig_user_id: tenant.ig_user_id,
     expires_at: expiresAt,
     expires_in_days: Math.max(0, Math.round((expiresAt - now()) / 86400)),
-    token_expired: expiresAt <= now(),
+    token_expired: expiresAt <= now() || rejected,
     status: tenant.status,
     paused_reason: tenant.paused_reason,
   });

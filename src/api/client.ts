@@ -31,6 +31,15 @@ export class InstagramApiError extends Error {
   get isRateLimit(): boolean {
     return this.status === 429 || (this.code !== undefined && RATE_LIMIT_CODES.has(this.code)) || SPAM_LIMIT_TEXT.test(this.message);
   }
+
+  /**
+   * True when Instagram refuses the token itself (code 190): the creator changed their password,
+   * removed the app, or Meta ended the session. Waiting does not help: the creator must connect
+   * again. This can happen long before the token's expiry date.
+   */
+  get isTokenRejected(): boolean {
+    return this.code === 190;
+  }
 }
 
 // ---- message payload shapes ----

@@ -5,7 +5,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleHosted } from "../src/routes/hosted";
 import { pollIntervalSeconds } from "../src/tenant/do";
-import { createTenant, getTenant } from "../src/tenant/registry";
+import { createTenant, getTenant, patchTenant } from "../src/tenant/registry";
+import { TOKEN_REJECTED_REASON } from "../src/tenant/runner";
 import { makeHostedEnv } from "./helpers/hostedEnv";
 import type { HostedEnv } from "../src/types";
 
@@ -359,6 +360,49 @@ describe("/hosted/tenants/{id}/api/* is bound to one tenant", () => {
     expect(bad.status).toBe(400);
     expect((await call(env, ctx, "GET", `/hosted/tenants/${tenant.tenant_id}/api/nope`)).status).toBe(404);
     expect((await call(env, ctx, "GET", `/hosted/tenants/t_missing/api/campaigns`)).status).toBe(404);
+  });
+});
+
+describe("GET /hosted/tenants/{id}/api/status when Instagram ended the token early", () => {
+  async function connected() {
+    const { env, ctx } = makeHostedEnv({ APP_ID: "app-1", APP_SECRET: "secret-1" });
+    const { tenant } = await createTenant(env, { publik_user_id: "u1" });
+    fakeInstagram();
+    await call(env, ctx, "POST", `/hosted/tenants/${tenant.tenant_id}/oauth`, { code: "abc", redirect_uri: REDIRECT });
+    const status = async () =>
+      (await (await call(env, ctx, "GET", `/hosted/tenants/${tenant.tenant_id}/api/status`)).json()) as Record<string, unknown>;
+    return { env, tenant, status };
+  }
+
+  it("says token_expired when the live profile read answers code 190", async () => {
+    const { status } = await connected();
+    expect(await status()).toMatchObject({ connected: true, token_expired: false });
+    vi.stubGlobal("fetch", async () =>
+      new Response(
+        JSON.stringify({ error: { message: "Error validating access token: The session has been invalidated", type: "OAuthException", code: 190, error_subcode: 460 } }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      ),
+    );
+    // Still "connected" (the creator sees their account and the button to connect again), with
+    // the stored name, and a token date that is weeks away.
+    const s = await status();
+    expect(s).toMatchObject({ connected: true, username: "creator", token_expired: true });
+    expect(s.expires_in_days as number).toBeGreaterThan(30);
+  });
+
+  it("says token_expired when the poller marked the tenant, even if this profile read fails another way", async () => {
+    const { env, tenant, status } = await connected();
+    await patchTenant(env.DB, tenant.tenant_id, { status: "paused_meta", paused_reason: TOKEN_REJECTED_REASON });
+    vi.stubGlobal("fetch", async () => new Response("bad gateway", { status: 502 }));
+    expect(await status()).toMatchObject({ connected: true, token_expired: true, status: "paused_meta" });
+  });
+
+  it("does not say token_expired for another failure or for a pause by publik", async () => {
+    const { env, tenant, status } = await connected();
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { message: "An unknown error has occurred.", code: 1 } }), { status: 500 }));
+    expect(await status()).toMatchObject({ connected: true, token_expired: false });
+    await patchTenant(env.DB, tenant.tenant_id, { status: "paused_meta", paused_reason: "paused by publik" });
+    expect(await status()).toMatchObject({ connected: true, token_expired: false });
   });
 });
 

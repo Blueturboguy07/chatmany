@@ -24,6 +24,7 @@
 // The cron therefore does no work inline. It fans out to objects, and each object re-arms its
 // own alarm.
 
+import { InstagramApiError } from "../api/client";
 import type { InstagramClient } from "../api/client";
 import { Engine } from "../engine/engine";
 import { SendQueue } from "../queue/queue";
@@ -107,11 +108,18 @@ export interface RunReport {
   rateLimited: boolean;
   /** True when the tenant has no automation switched on: the caller polls it slowly. */
   idle?: boolean;
+  /** True when Instagram refused the token and nothing could be read: the caller polls slowly. */
+  tokenRejected?: boolean;
 }
+
+/** The tenants.paused_reason of a refused token. The status route reads it as "token expired". */
+export const TOKEN_REJECTED_REASON = "Instagram ended this connection — connect again to resume";
 
 const K_COOLDOWN = "rate_limited_until";
 const K_LAST_SEND = "last_send_at_ms";
 const K_PAUSED_CREDIT = "paused_credit";
+/** Unix time at which a refused token was reported to the tenants row; 0 or absent = none. */
+export const K_TOKEN_REJECTED = "token_rejected_at";
 const K_SWEEP_IDX = "sweep_media_idx";
 const K_SWEEP_CURSOR = "sweep_cursor:";
 /** Post id -> unix seconds of its last new comment (pickMedia). */
@@ -135,6 +143,10 @@ export class TenantRunner {
   private readonly limits: RunnerLimits;
   private readonly now: () => number;
   private chain: Promise<unknown> = Promise.resolve();
+  /** This run: Instagram refused the token on a read (code 190). Reset in newReport(). */
+  private rejected = false;
+  /** This run: at least one comment page was read. Reset in newReport(). */
+  private readOk = false;
 
   constructor(private readonly deps: RunnerDeps) {
     this.limits = { ...DEFAULT_LIMITS, ...(deps.limits ?? {}) };
@@ -200,10 +212,14 @@ export class TenantRunner {
       for (const mediaId of media) {
         if (this.outOfBudget(ctx, report)) break;
         const page = await this.safeGetComments(mediaId, 50);
-        if (!page) continue;
+        if (!page) {
+          // A refused token fails every read: do not ask once per post.
+          if (this.rejected) break;
+          continue;
+        }
         await this.ingestComments(ctx, report, page.comments, campaigns);
       }
-      await this.pollMessages(ctx, report, campaigns);
+      if (!this.rejected) await this.pollMessages(ctx, report, campaigns);
       await this.noteGraphUsage(report);
       await this.end(ctx);
       return await this.finish(report);
@@ -269,7 +285,28 @@ export class TenantRunner {
   // ---- internals ----
 
   private newReport(): RunReport {
+    this.rejected = false;
+    this.readOk = false;
     return { events: 0, sends: 0, skipped: null, rateLimited: false };
+  }
+
+  /**
+   * Instagram refused the token (code 190) and nothing could be read: tell the creator. The daily
+   * refresh only looks at the expiry date, so after a password change or a security reset the
+   * tenant stayed "active" and its automations sent nothing for three days (2026-12-14). The
+   * status is written once; a later good read (the creator connected again) clears the mark.
+   */
+  private async noteToken(report: RunReport): Promise<void> {
+    const marked = ((await this.deps.storage.get<number>(K_TOKEN_REJECTED)) ?? 0) > 0;
+    if (this.rejected && !this.readOk) {
+      report.tokenRejected = true;
+      if (!marked) {
+        await this.deps.storage.put(K_TOKEN_REJECTED, this.now());
+        await this.deps.onStatus?.("paused_meta", TOKEN_REJECTED_REASON);
+      }
+    } else if (this.readOk && marked) {
+      await this.deps.storage.put(K_TOKEN_REJECTED, 0);
+    }
   }
 
   /** Returns true when this run must not send anything. */
@@ -382,6 +419,7 @@ export class TenantRunner {
   }
 
   private async finish(report: RunReport): Promise<RunReport> {
+    await this.noteToken(report);
     if (report.rateLimited) {
       // 3 minutes, then 6, 12, ... up to an hour while Instagram keeps saying stop. One fixed
       // 3-minute wait retried a spam-limited account 20 times an hour.
@@ -523,8 +561,10 @@ export class TenantRunner {
   ): Promise<{ comments: Array<{ id: string; text?: string; timestamp?: string; username?: string; from?: { id: string; username?: string } }>; next?: string } | null> {
     try {
       const page = await this.deps.client.getCommentsPage(mediaId, limit, after);
+      this.readOk = true;
       return { comments: page.comments.map((c) => ({ ...c, media_id: mediaId })), next: page.next };
     } catch (e) {
+      if (e instanceof InstagramApiError && e.isTokenRejected) this.rejected = true;
       console.warn(`[chatmany] ${this.deps.tenantId}: comment read failed for ${mediaId} (${msg(e)})`);
       return null;
     }
