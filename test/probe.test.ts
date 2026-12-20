@@ -6,6 +6,7 @@ import { InstagramApiError } from "../src/api/client";
 import {
   PROBE_BACKUP_POLL_SECONDS,
   PROBE_COLD_PER_ROUND,
+  PROBE_PAUSE_SECONDS,
   PROBE_REWAKE_SECONDS,
   probeCovers,
   probeMode,
@@ -144,6 +145,24 @@ describe("probeTenant", () => {
       await run();
       expect(commentReads()).toContain("m7");
     }
+  });
+
+  it("stops reading for a while after a rate limit or a high usage header", async () => {
+    await db.upsertCampaign(campaign("c1", "m1"), true);
+    client.failComments = new InstagramApiError("(#613) Calls to this api have exceeded the rate limit", 400, 613);
+    expect(await run()).toMatchObject({ wake: false, reason: "rate_limited" });
+    client.failComments = null;
+    client.reads = [];
+    t += PROBE_PAUSE_SECONDS - 1;
+    expect(await run()).toMatchObject({ wake: false, reason: "paused", reads: 0 });
+    expect(client.reads).toEqual([]);
+    t += 2;
+    expect((await run()).reason).toBe("nothing_new");
+
+    (client as ProbeFake & { lastUsage?: string }).lastUsage = '{"call_count":85,"total_time":10}';
+    await run();
+    t += 15;
+    expect((await run()).reason).toBe("paused");
   });
 
   it("does not wake on a read error or a rejected token", async () => {

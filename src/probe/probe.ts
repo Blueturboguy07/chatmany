@@ -16,7 +16,7 @@
 import type { IgComment, IgConversation } from "../api/client";
 import { InstagramApiError } from "../api/client";
 import type { TenantDb } from "../tenant/db";
-import { ACTIONABLE_COMMENT_SECONDS } from "../tenant/runner";
+import { ACTIONABLE_COMMENT_SECONDS, usagePercent } from "../tenant/runner";
 
 export type ProbeMode = "off" | "shadow" | "on";
 
@@ -35,10 +35,20 @@ export function probeCovers(env: { PROBE_TENANTS?: string }, tenantId: string): 
 
 /** With the probe on, a tenant's own object still polls this often: the backup for a missed wake. */
 export const PROBE_BACKUP_POLL_SECONDS = 120;
+// The post rules match the object's own poll (runner.ts DEFAULT_LIMITS), so "on" reads each post
+// at least as often as the object did.
+/** Up to this many posts with an automation on, every post is read every round. */
+export const PROBE_READ_ALL_UP_TO = 4;
 /** Posts read every round besides the hot ones, in turn. */
 export const PROBE_COLD_PER_ROUND = 3;
 /** A post with a new comment in this window is hot: read every round. */
-export const PROBE_HOT_SECONDS = 10 * 60;
+export const PROBE_HOT_SECONDS = 30 * 60;
+/** The most hot posts read in one round (newest comment first). */
+export const PROBE_MAX_HOT = 8;
+/** At or above this share of Instagram's rate limit, the probe stops reading for a while. */
+export const PROBE_USAGE_STOP_PERCENT = 80;
+/** How long the probe stops after a rate limit or a high usage header. */
+export const PROBE_PAUSE_SECONDS = 5 * 60;
 /** Comments per post per read. The object's own poll reads 50; the probe only needs the newest. */
 export const PROBE_COMMENTS_PER_READ = 25;
 /** The same unhandled comments (a DM waiting on a cooldown or the hourly cap) wake at most this often. */
@@ -48,15 +58,18 @@ const K_HOT = "probe_media_hot";
 const K_COLD_IDX = "probe_media_cold_idx";
 const K_MSG_AT = "probe_msg_at";
 const K_LAST_WAKE = "probe_last_wake";
+const K_PAUSE_UNTIL = "probe_pause_until";
 
 export interface ProbeClient {
   getCommentsPage(mediaId: string, limit?: number): Promise<{ comments: IgComment[] }>;
   getConversations(limit?: number): Promise<IgConversation[]>;
+  /** Instagram's last rate-limit usage header (InstagramClient sets it). */
+  lastUsage?: string | null;
 }
 
 export interface ProbeResult {
   wake: boolean;
-  /** idle | nothing_new | comments | messages | same_backlog | error | token_rejected */
+  /** idle | paused | nothing_new | comments | messages | same_backlog | error | rate_limited | token_rejected */
   reason: string;
   reads: number;
 }
@@ -71,6 +84,11 @@ export async function probeTenant(deps: {
   const t = now();
   const campaigns = await deps.db.getActiveCampaigns();
   if (campaigns.length === 0) return { wake: false, reason: "idle", reads: 0 };
+
+  // Instagram said slow down (a rate limit, or a usage header near the limit): stop reading for a
+  // while. The object's own backup poll still runs, with its own cooldown rules.
+  if (Number((await deps.db.kvGet(K_PAUSE_UNTIL)) ?? "0") > t) return { wake: false, reason: "paused", reads: 0 };
+  const pause = async (): Promise<void> => deps.db.kvSet(K_PAUSE_UNTIL, String(t + PROBE_PAUSE_SECONDS));
 
   let reads = 0;
   const hot = parseRecord(await deps.db.kvGet(K_HOT));
@@ -101,6 +119,10 @@ export async function probeTenant(deps: {
   } catch (e) {
     await deps.db.kvSet(K_HOT, JSON.stringify(hot));
     if (e instanceof InstagramApiError && e.isTokenRejected) return { wake: false, reason: "token_rejected", reads };
+    if (e instanceof InstagramApiError && e.isRateLimit) {
+      await pause();
+      return { wake: false, reason: "rate_limited", reads };
+    }
     console.warn(`[chatmany] probe: comment read failed (${e instanceof Error ? e.message : String(e)})`);
     return { wake: false, reason: "error", reads };
   }
@@ -126,7 +148,17 @@ export async function probeTenant(deps: {
     }
   } catch (e) {
     if (e instanceof InstagramApiError && e.isTokenRejected) return { wake: false, reason: "token_rejected", reads };
+    if (e instanceof InstagramApiError && e.isRateLimit) {
+      await pause();
+      return { wake: false, reason: "rate_limited", reads };
+    }
     console.warn(`[chatmany] probe: conversation read failed (${e instanceof Error ? e.message : String(e)})`);
+  }
+
+  const used = deps.client.lastUsage ? usagePercent(deps.client.lastUsage) : null;
+  if (used !== null && used >= PROBE_USAGE_STOP_PERCENT) {
+    console.warn(`[chatmany] probe: Instagram use is at ${used}%; the probe stops for ${PROBE_PAUSE_SECONDS} s`);
+    await pause();
   }
 
   if (newMessage) {
@@ -144,10 +176,15 @@ export async function probeTenant(deps: {
   return { wake: true, reason: "comments", reads };
 }
 
-/** Every hot post, then PROBE_COLD_PER_ROUND of the others in turn. */
+/** Every post when there are few; else the newest hot posts, then PROBE_COLD_PER_ROUND of the others in turn. */
 async function pickMedia(db: TenantDb, media: string[], hot: Record<string, number>): Promise<string[]> {
-  const hotOnes = media.filter((m) => hot[m] !== undefined);
-  const cold = media.filter((m) => hot[m] === undefined);
+  if (media.length <= PROBE_READ_ALL_UP_TO) return media;
+  const hotOnes = media
+    .filter((m) => hot[m] !== undefined)
+    .sort((a, b) => hot[b]! - hot[a]!)
+    .slice(0, PROBE_MAX_HOT);
+  const hotSet = new Set(hotOnes);
+  const cold = media.filter((m) => !hotSet.has(m)).sort();
   if (cold.length <= PROBE_COLD_PER_ROUND) return [...hotOnes, ...cold];
   const idx = Number((await db.kvGet(K_COLD_IDX)) ?? "0") % cold.length;
   const turn: string[] = [];
