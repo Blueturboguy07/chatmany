@@ -84,6 +84,51 @@ describe("which posts a poll reads", () => {
   });
 });
 
+describe("a busy post", () => {
+  it("follows the next pages while a whole page is new, and stops at a seen page", async () => {
+    const r = new TenantRunner({
+      tenantId: "t_scale",
+      db,
+      storage,
+      client: client.asClient(),
+      meter: new UsageMeter({ tenantId: "t_scale", publikUserId: null, storage, db, endpoint: "", token: "" }),
+      igUserId: "owner",
+      limits: { sendIntervalMs: 0, pollPageSize: 2, extraPagesPerPoll: 3 },
+    });
+    await db.upsertCampaign(campaign({ campaign_id: "a", media_id: "m1" }));
+    const c = (id: string) => ({ id, text: "nice", igsid: `p_${id}` });
+    client.seedComments("m1", [[c("k1"), c("k2")], [c("k3"), c("k4")], [c("k5"), c("k6")], [c("k7"), c("k8")], [c("k9"), c("k10")]]);
+    await r.runPoll();
+    // The first page plus 3 more: 8 comments in one poll.
+    expect(reads.filter((m) => m === "m1")).toHaveLength(4);
+    for (const id of ["k1", "k4", "k8"]) expect(await db.isCommentProcessed(id)).toBe(true);
+    expect(await db.isCommentProcessed("k9")).toBe(false);
+
+    // Next poll: the first page is seen, so it reads one page only.
+    reads = [];
+    await r.runPoll();
+    expect(reads.filter((m) => m === "m1")).toHaveLength(1);
+  });
+
+  it("does not walk an old post's history", async () => {
+    const r = new TenantRunner({
+      tenantId: "t_scale",
+      db,
+      storage,
+      client: client.asClient(),
+      meter: new UsageMeter({ tenantId: "t_scale", publikUserId: null, storage, db, endpoint: "", token: "" }),
+      igUserId: "owner",
+      limits: { sendIntervalMs: 0, pollPageSize: 2, extraPagesPerPoll: 3 },
+    });
+    await db.upsertCampaign(campaign({ campaign_id: "a", media_id: "m1" }));
+    client.seedComments("m1", [[{ id: "o1", text: "x", igsid: "p1" }, { id: "o2", text: "x", igsid: "p2" }], [{ id: "o3", text: "x", igsid: "p3" }]]);
+    const old = new Date(Date.now() - 30 * 86400_000).toISOString();
+    for (const p of client.pages.m1!) for (const cm of p) cm.timestamp = old;
+    await r.runPoll();
+    expect(reads.filter((m) => m === "m1")).toHaveLength(1);
+  });
+});
+
 describe("the start time of an automation", () => {
   it("does not answer a comment from before it started", async () => {
     await db.upsertCampaign(campaign({ campaign_id: "a", media_id: "m1", since: Math.floor(Date.now() / 1000) + 3600 }));

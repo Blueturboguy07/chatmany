@@ -68,6 +68,14 @@ export interface RunnerLimits {
   hotMediaSeconds: number;
   /** Instagram's own use figure (percent) at which this tenant stops and cools down. */
   usageStopPercent: number;
+  /** Comments per page on a poll read. */
+  pollPageSize: number;
+  /**
+   * A busy post: when a whole page of a poll read is new and recent, more new comments can sit on
+   * the next page. The poll follows up to this many more pages instead of leaving them to the
+   * backlog sweep, which reaches each post only once per (posts x 20 min).
+   */
+  extraPagesPerPoll: number;
 }
 
 export const DEFAULT_LIMITS: RunnerLimits = {
@@ -83,6 +91,8 @@ export const DEFAULT_LIMITS: RunnerLimits = {
   coldMediaPerPoll: 3,
   hotMediaSeconds: 30 * 60,
   usageStopPercent: 90,
+  pollPageSize: 50,
+  extraPagesPerPoll: 3,
 };
 
 export interface RunnerDeps {
@@ -211,13 +221,20 @@ export class TenantRunner {
       const media = await this.pickMedia([...new Set(campaigns.map((c) => c.media_id))]);
       for (const mediaId of media) {
         if (this.outOfBudget(ctx, report)) break;
-        const page = await this.safeGetComments(mediaId, 50);
+        let page = await this.safeGetComments(mediaId, this.limits.pollPageSize);
         if (!page) {
           // A refused token fails every read: do not ask once per post.
           if (this.rejected) break;
           continue;
         }
-        await this.ingestComments(ctx, report, page.comments, campaigns);
+        for (let extra = 0; ; extra++) {
+          const followOn = page.next && extra < this.limits.extraPagesPerPoll && (await this.wholePageNew(page.comments));
+          await this.ingestComments(ctx, report, page.comments, campaigns);
+          if (!followOn || this.outOfBudget(ctx, report)) break;
+          const more = await this.safeGetComments(mediaId, this.limits.pollPageSize, page.next);
+          if (!more) break;
+          page = more;
+        }
       }
       if (!this.rejected) await this.pollMessages(ctx, report, campaigns);
       await this.noteGraphUsage(report);
@@ -459,6 +476,20 @@ export class TenantRunner {
    * Admit a page of comments: ONE batched processed-comment lookup, then the engine. The batched
    * lookup is the `exceededCpu` fix — the old path made a D1 round trip per comment.
    */
+  /**
+   * True when a full page holds only recent comments this tenant has never seen (no processed row,
+   * no metered row). Then the next page may hold new comments too. Old comments never count, so an
+   * old post never makes the poll walk its history.
+   */
+  private async wholePageNew(comments: Array<{ id: string; timestamp?: string }>): Promise<boolean> {
+    if (comments.length < this.limits.pollPageSize) return false;
+    const oldest = this.now() - ACTIONABLE_COMMENT_SECONDS;
+    if (comments.some((c) => !c.id || !(toUnixSeconds(c.timestamp) >= oldest))) return false;
+    const ids = comments.map((c) => c.id);
+    if ((await this.deps.db.processedCommentIds(ids)).size > 0) return false;
+    return (await this.deps.db.meteredEventKeys(ids.map(commentKey))).size === 0;
+  }
+
   private async ingestComments(
     ctx: RunContext,
     report: RunReport,
