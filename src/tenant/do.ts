@@ -22,7 +22,7 @@ import { BalanceGate, readBalanceState } from "./balance";
 import { UsageMeter, readMeterState } from "./metering";
 
 /** Which build this object runs; shown by the /meter diagnostic so a deploy can be confirmed live. */
-export const BUILD = "scale-2";
+export const BUILD = "probe-1";
 import { K_GRAPH_USAGE, K_LAST_SEND_FAILURE, TenantRunner } from "./runner";
 import {
   getTenant,
@@ -31,6 +31,8 @@ import {
   tenantAccessToken,
 } from "./registry";
 import type { TenantRow } from "./registry";
+import { PROBE_BACKUP_POLL_SECONDS, probeCovers, probeMode } from "../probe/probe";
+import { pollFloorSeconds } from "../probe/ops";
 
 /** Polling cadence for tenants whose webhooks are not live yet, unless the deployment sets one. */
 const DEFAULT_POLL_INTERVAL_SECONDS = 90;
@@ -321,7 +323,11 @@ export class TenantDO implements DurableObject {
     if (instagram) {
       const parts = await this.parts(tenantId);
       if (parts) {
-        const pollEvery = tenant.mode === "polling" ? pollIntervalSeconds(this.env) : SLOW_POLL_INTERVAL_SECONDS;
+        // With the probe on for this tenant (src/probe), the probe watches every few seconds from a
+        // plain Worker and wakes this object only for work; the object's own poll is the backup.
+        const probed = probeMode(this.env) === "on" && probeCovers(this.env, tenantId);
+        const base = tenant.mode !== "polling" ? SLOW_POLL_INTERVAL_SECONDS : probed ? PROBE_BACKUP_POLL_SECONDS : pollIntervalSeconds(this.env);
+        const pollEvery = Math.max(base, await pollFloorSeconds(this.env.DB));
         if (await due("poll", pollEvery)) {
           const report = await parts.runner.runPoll();
           // Nothing switched on: wait longer. Saving an automation kicks the object (/kick).

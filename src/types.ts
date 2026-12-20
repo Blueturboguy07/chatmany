@@ -35,6 +35,12 @@ export interface Env {
   INFRA_ADMIN_TOKEN?: string;
   /** Seconds between polls for a hosted tenant without webhooks. Default 90, floor 10. */
   HOSTED_POLL_INTERVAL_SECONDS?: string;
+  /** The probe (src/probe): off (default), shadow (runs and logs only) or on (wakes objects with work). */
+  PROBE_MODE?: string;
+  /** "*" (default) or a comma list of tenant ids the probe covers: the slow rollout. */
+  PROBE_TENANTS?: string;
+  /** Optional queue that spreads probe chunks over separate invocations. */
+  PROBE_QUEUE?: Queue<{ tenants: string[] }>;
   /**
    * The PUBLIC OAuth client id of chatmany's client on the TikTok Social MCP server (Dynamic Client
    * Registration; no secret exists). Unset: the TikTok routes answer 503 tiktok_not_configured and

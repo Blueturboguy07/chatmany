@@ -8,6 +8,7 @@
 // at all.
 
 import { asHosted, type Env, type HostedEnv, type NormalizedComment, type NormalizedMessage, type NormalizedEvent } from "../types";
+import { pollFloorSeconds, setPollFloorSeconds } from "../probe/ops";
 import { toUnixSeconds } from "../runtime";
 import { TenantDb, now } from "../tenant/db";
 import { timingSafeEqual } from "../tenant/crypto";
@@ -204,6 +205,16 @@ async function control(env: HostedEnv, req: Request, url: URL, ctx: ExecutionCon
   // Operator view of the shared database: its size against D1's limit, rows per table, and the
   // tenants that hold the most rows. Counts only; no creator data.
   if (parts[1] === "storage" && parts.length === 2 && method === "GET") return json(await storageReport(env.DB));
+
+  // Emergency brake: a floor under every Instagram poll interval, live within ~30 s, no deploy.
+  // {"seconds": 60} slows every tenant to at most one poll a minute; {"seconds": 0} removes it.
+  if (parts[1] === "ops" && parts[2] === "poll-floor" && parts.length === 3) {
+    if (method === "GET") return json({ seconds: await pollFloorSeconds(env.DB) });
+    if (method === "POST") {
+      const body = (await req.json().catch(() => ({}))) as { seconds?: unknown };
+      return json({ seconds: await setPollFloorSeconds(env.DB, Number(body.seconds ?? 0)) });
+    }
+  }
 
   if (parts[1] === "tenants" && parts.length === 2) {
     if (method === "POST") {

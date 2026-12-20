@@ -3,7 +3,8 @@
 // added later and served from this same Worker.
 
 import type { Env } from "./types";
-import { isHosted } from "./types";
+import { runProbeRounds, startProbeMinute } from "./probe/schedule";
+import { asHosted, isHosted } from "./types";
 import { buildRuntime } from "./runtime";
 import { pollComments } from "./poller/commentPoll";
 import { pollMessages } from "./poller/messagePoll";
@@ -108,11 +109,24 @@ export default {
       // an account-wide tick doing every tenant's work in one invocation.
       if (isHosted(env)) {
         await fanOutTick(env);
+        // The probe (src/probe): every 15 s, a cheap check that wakes only the objects with work.
+        const hosted = asHosted(env);
+        if (hosted) await startProbeMinute(hosted).catch((e) => console.error(`[chatmany] probe minute failed: ${e instanceof Error ? e.message : String(e)}`));
         return;
       }
       // In webhook mode, push replaces polling; skip the comment/message polls.
       if (env.MODE === "webhook") return;
       await runPoll(env);
+    }
+  },
+
+  /** One message = one chunk of tenants for one minute of probe rounds (src/probe/schedule.ts). */
+  async queue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
+    const hosted = asHosted(env);
+    for (const msg of batch.messages) {
+      const tenants = (msg.body as { tenants?: unknown } | null)?.tenants;
+      if (hosted && Array.isArray(tenants)) await runProbeRounds(hosted, tenants.filter((t): t is string => typeof t === "string"));
+      msg.ack();
     }
   },
 } satisfies ExportedHandler<Env>;
