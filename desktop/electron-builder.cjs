@@ -26,6 +26,11 @@
  * the files people download.
  */
 const hasCert = process.env.MAC_SIGN === "1";
+// Windows: Azure Artifact Signing (account publiksigning, profile mann-bellani-public). The CI
+// workflow sets WIN_SIGN=1 when the AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET
+// secrets exist (service principal chatmany-desktop-signing, role "Artifact Signing Certificate
+// Profile Signer" on that account only). Without them the installer is built unsigned, as before.
+const winSign = process.env.WIN_SIGN === "1";
 const canNotarize = hasCert && !!process.env.APPLE_ID && !!process.env.APPLE_APP_SPECIFIC_PASSWORD && !!process.env.APPLE_TEAM_ID;
 
 /** @type {import('electron-builder').Configuration} */
@@ -61,6 +66,16 @@ module.exports = {
   win: {
     target: [{ target: "nsis", arch: ["x64"] }],
     artifactName: "chatmany-${version}-windows-x64-setup.${ext}",
+    ...(winSign
+      ? {
+          azureSignOptions: {
+            publisherName: "Mann Bellani",
+            endpoint: "https://eus.codesigning.azure.net/",
+            codeSigningAccountName: "publiksigning",
+            certificateProfileName: "mann-bellani-public",
+          },
+        }
+      : {}),
   },
   nsis: {
     oneClick: false,
