@@ -219,7 +219,7 @@ jobs:
           $report = @(
             "### Release installer checks (windows-x64)",
             "",
-            "File ``$name``, sha256 ``$sha``. Authenticode: $($sig.Status) (for information; no Windows signing certificate is set up).",
+            "File ``$name``, sha256 ``$sha``. Authenticode: $($sig.Status), signer $($sig.SignerCertificate.Subject). Releases from the signed build (Azure Artifact Signing) show Valid; older releases are unsigned.",
             "",
             $(if ($state.fails -eq 0) { "All $($rows.Count) checks passed." } else { "$($state.fails) of $($rows.Count) checks FAILED." }),
             "",

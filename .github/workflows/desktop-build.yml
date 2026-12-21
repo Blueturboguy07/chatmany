@@ -230,22 +230,45 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
 
-      - name: Is the app token there (name only)
+      - name: Are the app token and the signing secrets there (names only)
         id: secrets
         shell: bash
         env:
           PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: |
           if [ -n "${PUBLIK_APP_TOKEN:-}" ]; then echo "token=true" >> "$GITHUB_OUTPUT"; else echo "token=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -n "${AZURE_TENANT_ID:-}" ] && [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_CLIENT_SECRET:-}" ]; then echo "sign=true" >> "$GITHUB_OUTPUT"; else echo "sign=false" >> "$GITHUB_OUTPUT"; fi
 
       - run: npm run build
 
+      # Signing: electron-builder's azureSignOptions (electron-builder.cjs) installs the
+      # TrustedSigning PowerShell module and signs the app exe and the installer with Azure
+      # Artifact Signing, profile mann-bellani-public. Without the secrets: unsigned, as before.
       - name: Build the installer
         shell: bash
         env:
           PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          WIN_SIGN: ${{ steps.secrets.outputs.sign == 'true' && '1' || '' }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: npx --yes "electron-builder@${ELECTRON_BUILDER_VERSION}" --config electron-builder.cjs --win --x64 --publish never
+
+      - name: Check the Authenticode signature
+        if: steps.secrets.outputs.sign == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($f in @((Get-ChildItem release\*-setup.exe | Select-Object -First 1).FullName, "release\win-unpacked\chatmany.exe")) {
+            $sig = Get-AuthenticodeSignature -FilePath $f
+            Write-Host "$f : $($sig.Status) : $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") { throw "$f is not validly signed ($($sig.Status))" }
+            if (-not $sig.TimeStamperCertificate) { throw "$f has no timestamp" }
+          }
 
       # desktop/scripts/publik-release.sh checks the installer it releases against this record.
       - name: Record the publik app token of the installer (a fingerprint, never the token)
@@ -290,11 +313,12 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ steps.secrets.outputs.token }}
+          SIGN: ${{ steps.secrets.outputs.sign }}
         run: |
           {
             echo "### chatmany for Windows"
             echo ""
-            echo "- **Unsigned**: no Windows code-signing certificate is configured. Windows SmartScreen asks before the first open."
+            if [ "$SIGN" = true ]; then echo "- **Signed** with Azure Artifact Signing (publisher: Mann Bellani), timestamped."; else echo "- **Unsigned**: the AZURE_* signing secrets are not set. Windows SmartScreen asks before the first open."; fi
             if [ "$TOKEN" = true ]; then echo "- The publik app token is in the build."; else echo "- **No publik app token**: the PUBLIK_APP_TOKEN secret is not set. This build shows \"cannot sign in\" instead of Sign in with publik."; fi
             echo ""
             echo "Files:"

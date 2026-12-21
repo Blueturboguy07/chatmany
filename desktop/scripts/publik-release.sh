@@ -17,7 +17,7 @@
 #                (R5R3ZS54LV)" (inner code first, hardened runtime, build-resources/entitlements.mac.plist),
 #                notarizes it, staples it, makes the update zip from the stapled app, then the dmg (signed,
 #                notarized, stapled)
-#   5. Windows   the NSIS installer of the same CI run (not code-signed). CI wrote the fingerprint of the publik
+#   5. Windows   the NSIS installer of the same CI run (signed in CI with Azure Artifact Signing). CI wrote the fingerprint of the publik
 #                app token in the packed app; the script checks the installer bytes against that record
 #   6. feed      latest.yml and latest-mac.yml with absolute GitHub URLs, signed with the update key from the
 #                keychain (scripts/publik-update-feed.cjs sign; the key is never printed)
@@ -254,7 +254,7 @@ if [ -z "$RELEASE_ID" ]; then
     echo
     echo "- macOS (Apple silicon): $(dmg_name arm64)"
     echo "- macOS (Intel): $(dmg_name x64)"
-    echo "- Windows: $EXE (not signed yet: Windows shows a SmartScreen notice)"
+    echo "- Windows: $EXE (signed by Mann Bellani with Azure Artifact Signing)"
     echo
     cat "$NOTES_FILE"
     echo
