@@ -14,7 +14,7 @@ name: desktop build
 
 on:
   push:
-    branches: [desktop-app]
+    branches: [desktop-app, windows-signing]
     paths:
       - "desktop/**"
       - ".github/workflows/desktop-build.yml"
