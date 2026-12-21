@@ -1,7 +1,7 @@
 {
   "name": "chatmany-desktop",
   "productName": "chatmany",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "chatmany on your computer: automations that answer comments on Instagram (with a DM) and TikTok (with a public reply). The automations run in the cloud on publik.",
   "license": "MIT",
   "private": true,
