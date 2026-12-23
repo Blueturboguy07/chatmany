@@ -12,6 +12,7 @@
 //      Payloads are kept identical on purpose so one UI contract serves both.
 
 import { InstagramApiError, InstagramClient } from "../api/client";
+import type { IgComment } from "../api/client";
 import { buildAuthorizeUrl, exchangeCodeForShortLivedToken, exchangeForLongLivedToken } from "../auth/oauth";
 import { validateCampaign } from "../config";
 import { TenantDb, now } from "../tenant/db";
@@ -272,6 +273,8 @@ export async function tenantApi(
 
   if (subpath === "/status" && method === "GET") return await statusResponse(env, tenant);
   if (subpath === "/media" && method === "GET") return await mediaResponse(env, tenant);
+  if (subpath === "/comments" && method === "GET") return await commentsResponse(env, tenant, url);
+  if (subpath === "/comments/action" && method === "POST") return await commentAction(env, tenant, req);
   if (subpath === "/tiktok/status" && method === "GET") return await tiktokStatusResponse(env, tenant);
   if (subpath === "/tiktok/media" && method === "GET") return await tiktokMediaResponse(env, tenant);
 
@@ -434,6 +437,73 @@ async function mediaResponse(env: HostedEnv, tenant: TenantRow): Promise<Respons
   } catch (e) {
     return json({ error: e instanceof Error ? e.message : String(e) }, 502);
   }
+}
+
+/** Instagram's ids are digits only, so an id can never add a path segment to a Graph call. */
+const GRAPH_ID = /^\d{1,32}$/;
+/** Instagram's own limit on a comment's length. */
+const MAX_COMMENT_CHARS = 300;
+
+/**
+ * GET .../api/comments?media_id= — the newest comments on one of the creator's posts, read live
+ * from Instagram. Nothing here is written to the database or to the log.
+ */
+async function commentsResponse(env: HostedEnv, tenant: TenantRow, url: URL): Promise<Response> {
+  const mediaId = url.searchParams.get("media_id") ?? "";
+  if (!GRAPH_ID.test(mediaId)) return json({ error: "media_id required" }, 400);
+  const client = await clientFor(env, tenant);
+  if (!client) return json({ error: "not connected" }, 400);
+  const view = (c: IgComment) => ({
+    id: c.id,
+    text: c.text ?? "",
+    username: c.username ?? c.from?.username ?? null,
+    timestamp: c.timestamp ?? null,
+    hidden: c.hidden === true,
+    own: c.from?.id === tenant.ig_user_id || (Boolean(tenant.username) && (c.username ?? c.from?.username) === tenant.username),
+  });
+  try {
+    const threads = await client.listCommentThreads(mediaId);
+    return json({ comments: threads.map((t) => ({ ...view(t), replies: t.replies.map(view) })) });
+  } catch (e) {
+    return commentFailure(tenant, "list", e);
+  }
+}
+
+/**
+ * POST .../api/comments/action {action, comment_id, text?} — the creator presses Reply, Hide,
+ * Unhide or Delete on one comment. Only a press in the page gets here; no automation calls it.
+ * The tenant's own token decides what it may touch: Instagram refuses comments on other
+ * accounts' posts.
+ */
+async function commentAction(env: HostedEnv, tenant: TenantRow, req: Request): Promise<Response> {
+  const body = (await safeJson(req)) as { action?: unknown; comment_id?: unknown; text?: unknown };
+  const id = typeof body.comment_id === "string" ? body.comment_id : "";
+  if (!GRAPH_ID.test(id)) return json({ error: "comment_id required" }, 400);
+  const action = body.action;
+  if (action !== "reply" && action !== "hide" && action !== "unhide" && action !== "delete") {
+    return json({ error: "comment_action_unknown" }, 400);
+  }
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  if (action === "reply" && (!text || text.length > MAX_COMMENT_CHARS)) return json({ error: "comment_text" }, 400);
+  const client = await clientFor(env, tenant);
+  if (!client) return json({ error: "not connected" }, 400);
+  try {
+    if (action === "reply") return json({ ok: true, id: (await client.replyToComment(id, text)).id ?? null });
+    if (action === "delete") await client.deleteComment(id);
+    else await client.setCommentHidden(id, action === "hide");
+    return json({ ok: true });
+  } catch (e) {
+    return commentFailure(tenant, action, e);
+  }
+}
+
+function commentFailure(tenant: TenantRow, what: string, e: unknown): Response {
+  const err = e instanceof InstagramApiError ? e : null;
+  console.warn(`[chatmany] ${tenant.tenant_id}: comment ${what} failed (${err?.status ?? 0}/${err?.code ?? "-"})`);
+  if (err?.isTokenRejected) return json({ error: "comment_reconnect" }, 400);
+  if (err?.isRateLimit) return json({ error: "comment_rate_limit" }, 400);
+  if (err && err.status >= 400 && err.status < 500) return json({ error: "comment_refused" }, 400);
+  return json({ error: "instagram_unreachable" }, 502);
 }
 
 async function dashboard(db: TenantDb, url: URL): Promise<Response> {

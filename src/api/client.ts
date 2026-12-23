@@ -63,6 +63,13 @@ export interface IgComment {
   timestamp?: string;
   username?: string;
   from?: { id: string; username?: string };
+  /** True while the comment is hidden. Read only by listCommentThreads. */
+  hidden?: boolean;
+}
+
+/** A comment with the replies under it, as the creator's comment list shows them. */
+export interface IgCommentThread extends IgComment {
+  replies: IgComment[];
 }
 
 export interface IgMedia {
@@ -131,6 +138,13 @@ export class InstagramClient {
       body: JSON.stringify(body),
     });
     return this.parse<T>(res);
+  }
+
+  /** DELETE; access_token as a query param (Graph convention). */
+  private async del<T>(path: string): Promise<T> {
+    const url = new URL(this.base(path));
+    url.searchParams.set("access_token", this.accessToken);
+    return this.parse<T>(await fetch(url.toString(), { method: "DELETE" }));
   }
 
   private async parse<T>(res: Response): Promise<T> {
@@ -227,6 +241,19 @@ export class InstagramClient {
     return this.post(`/${commentId}/replies`, { message });
   }
 
+  /**
+   * Hide or show a comment. This is Instagram's only update operation on a comment: the API
+   * cannot change its text. Comments by the media's owner always stay visible.
+   */
+  setCommentHidden(commentId: string, hide: boolean): Promise<{ success?: boolean }> {
+    return this.post(`/${commentId}`, { hide });
+  }
+
+  /** Delete a comment on the account's own media. */
+  deleteComment(commentId: string): Promise<{ success?: boolean }> {
+    return this.del(`/${commentId}`);
+  }
+
   // NOTE: there is deliberately no likeComment() here. Instagram's API cannot like a comment.
   // Its comment operations are limited to: read (GET /{media-id}/comments), reply
   // (POST /{comment-id}/replies), delete (DELETE /{comment-id}), hide/unhide
@@ -276,6 +303,16 @@ export class InstagramClient {
     // Only advance when Meta actually offers a next page; a cursor with no `next` is the end.
     const next = res.paging?.next ? res.paging?.cursors?.after : undefined;
     return { comments, next };
+  }
+
+  /** The newest comments on one post with their replies, for the creator's own comment list. */
+  async listCommentThreads(mediaId: string, limit = 50): Promise<IgCommentThread[]> {
+    const fields = "id,text,timestamp,username,hidden,from{id,username}";
+    const res = await this.get<{ data?: Array<IgComment & { replies?: { data?: IgComment[] } }> }>(`/${mediaId}/comments`, {
+      fields: `${fields},replies{${fields}}`,
+      limit: String(limit),
+    });
+    return (res.data ?? []).map((c) => ({ ...c, replies: c.replies?.data ?? [] }));
   }
 
   /** Read recent conversations + their messages (how inbound taps/replies arrive without webhooks). */
