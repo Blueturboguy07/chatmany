@@ -312,7 +312,20 @@ export class InstagramClient {
       fields: `${fields},replies{${fields}}`,
       limit: String(limit),
     });
-    return (res.data ?? []).map((c) => ({ ...c, replies: c.replies?.data ?? [] }));
+    // Instagram can list a reply twice: by itself, with its author, and under its comment, without one.
+    // Keep it under the comment only, with the author from the entry of its own.
+    const all = res.data ?? [];
+    const byId = new Map(all.map((c) => [c.id, c]));
+    const nested = new Set(all.flatMap((c) => (c.replies?.data ?? []).map((r) => r.id)));
+    return all
+      .filter((c) => !nested.has(c.id))
+      .map((c) => ({
+        ...c,
+        replies: (c.replies?.data ?? []).map((r) => {
+          const own = byId.get(r.id);
+          return { ...r, username: r.username ?? own?.username, from: r.from ?? own?.from };
+        }),
+      }));
   }
 
   /** Read recent conversations + their messages (how inbound taps/replies arrive without webhooks). */

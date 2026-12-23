@@ -56,6 +56,18 @@ describe("GET /api/comments", () => {
     expect(hits[0]!.path).toMatch(/\/555\/comments$/);
   });
 
+  it("shows a reply once, under its comment and with its author, when Instagram also lists it by itself", async () => {
+    const { call } = await setup();
+    instagram(() => ({ body: { data: [
+      { id: "11", text: "Sent!", username: "creator", from: { id: "111", username: "creator" } },
+      { id: "10", text: "LINK", username: "fan", from: { id: "9", username: "fan" }, replies: { data: [{ id: "11", text: "Sent!" }] } },
+    ] } }));
+    const { comments } = (await call("GET", "/comments?media_id=555")).body;
+    expect(comments.map((c: { id: string }) => c.id)).toEqual(["10"]);
+    expect(comments[0].replies).toHaveLength(1);
+    expect(comments[0].replies[0]).toMatchObject({ id: "11", username: "creator", own: true });
+  });
+
   it("refuses a missing or odd post id without asking Instagram", async () => {
     const { call } = await setup();
     const hits = instagram(() => ({ body: {} }));
